@@ -1,0 +1,169 @@
+"""Single-use, expiring human approvals bound to one exact tool call.
+
+A held call is identified by its *request digest*: SHA-256 over canonical JSON of the tool name and
+arguments. An operator grants it with :meth:`Approvals.grant`, which stores an HMAC-signed grant
+bound to that digest with an expiry. When the agent repeats exactly that call, :meth:`redeem`
+consumes the grant: it works once, only for that tool and those arguments, and only before it
+expires.
+
+The HMAC key lives in the state directory (0600) and is created on first use. Anyone who can read
+that key as the same OS user can mint grants; the boundary this enforces is between the agent's
+requests and the operator's decision, not between processes of the same user.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import secrets
+import time
+from dataclasses import dataclass
+from typing import Any, Iterator
+
+from deadstop.journal import canonical
+
+DEFAULT_TTL_S = 600
+
+
+class ApprovalError(Exception):
+    pass
+
+
+def request_digest(tool: str, arguments: dict[str, Any] | None) -> str:
+    return hashlib.sha256(canonical({"tool": tool, "arguments": arguments or {}})).hexdigest()
+
+
+@dataclass(frozen=True)
+class Pending:
+    request_id: str
+    tool: str
+    arguments: dict
+    digest: str
+    created: float
+
+
+class Approvals:
+    def __init__(self, state_dir: os.PathLike | str):
+        self.dir = pathlib.Path(state_dir)
+        self.key_path = self.dir / "approval.key"
+        self.pending_dir = self.dir / "pending"
+        self.grants_path = self.dir / "grants.json"
+        self.lock_path = self.dir / "approvals.lock"
+
+    # -- storage helpers
+    def _ensure(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.pending_dir.mkdir(exist_ok=True, mode=0o700)
+
+    @contextlib.contextmanager
+    def _lock(self) -> Iterator[None]:
+        self._ensure()
+        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _write_private(self, path: pathlib.Path, data: bytes) -> None:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    def _key(self) -> bytes:
+        try:
+            key = self.key_path.read_bytes()
+        except FileNotFoundError:
+            key = secrets.token_bytes(32)
+            self._write_private(self.key_path, key)
+        if len(key) != 32:
+            raise ApprovalError("approval key is not 32 bytes; refusing to use it")
+        return key
+
+    def _grants(self) -> dict:
+        try:
+            return json.loads(self.grants_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except ValueError as exc:
+            raise ApprovalError("grants file is corrupt; refusing") from exc
+
+    def _mac(self, digest: str, nonce: str, expires: float) -> str:
+        msg = f"{digest}|{nonce}|{expires:.3f}".encode()
+        return hmac.new(self._key(), msg, hashlib.sha256).hexdigest()
+
+    # -- pending holds
+    def hold(self, tool: str, arguments: dict | None) -> Pending:
+        digest = request_digest(tool, arguments)
+        with self._lock():
+            for p in self.pending():
+                if p.digest == digest:
+                    return p
+            pending = Pending(secrets.token_hex(4), tool, arguments or {}, digest, time.time())
+            self._write_private(self.pending_dir / f"{pending.request_id}.json",
+                                json.dumps(pending.__dict__).encode())
+            return pending
+
+    def pending(self) -> list[Pending]:
+        if not self.pending_dir.exists():
+            return []
+        out = []
+        for f in sorted(self.pending_dir.glob("*.json")):
+            try:
+                out.append(Pending(**json.loads(f.read_text(encoding="utf-8"))))
+            except (ValueError, TypeError):
+                continue
+        return sorted(out, key=lambda p: p.created)
+
+    def get(self, request_id: str) -> Pending:
+        for p in self.pending():
+            if p.request_id == request_id:
+                return p
+        raise ApprovalError(f"no pending request {request_id!r}")
+
+    def deny(self, request_id: str) -> Pending:
+        with self._lock():
+            p = self.get(request_id)
+            (self.pending_dir / f"{request_id}.json").unlink(missing_ok=True)
+            return p
+
+    # -- grants
+    def grant(self, request_id: str, ttl_s: float = DEFAULT_TTL_S, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        with self._lock():
+            p = self.get(request_id)
+            nonce = secrets.token_hex(8)
+            expires = round(now + ttl_s, 3)
+            grants = self._grants()
+            grants[p.digest] = {"nonce": nonce, "expires": expires, "tool": p.tool,
+                                "mac": self._mac(p.digest, nonce, expires), "request_id": request_id}
+            self._write_private(self.grants_path, json.dumps(grants).encode())
+            (self.pending_dir / f"{request_id}.json").unlink(missing_ok=True)
+            return grants[p.digest]
+
+    def redeem(self, tool: str, arguments: dict | None, now: float | None = None) -> dict:
+        """Consume the grant for exactly this call. Raises ApprovalError if there is none, it was
+        forged or altered, or it expired."""
+        now = time.time() if now is None else now
+        digest = request_digest(tool, arguments)
+        with self._lock():
+            grants = self._grants()
+            g = grants.pop(digest, None)
+            if g is None:
+                raise ApprovalError("no approval for this exact call")
+            self._write_private(self.grants_path, json.dumps(grants).encode())  # single use, even if invalid
+            if not hmac.compare_digest(g.get("mac", ""), self._mac(digest, g["nonce"], g["expires"])):
+                raise ApprovalError("approval signature invalid")
+            if now > g["expires"]:
+                raise ApprovalError("approval expired")
+            return g

@@ -1,0 +1,42 @@
+source: d34eddd (git archive), image: docker.io/library/python:3.12-slim, network: none
+Deadstop demo  (work dir: /tmp/demo)
+Policy: read_file is allowed under notes/ in the workspace; everything else is denied.
+
+== Act 1: a forbidden call is blocked before it reaches the server
+  agent got: {"tool": "read_file", "arguments": {"path": "~/.ssh/id_ed25519"}, "is_error": true, "text": "Deadstop blocked `read_file`: no rule matches (default deny)"}
+  PASS  the agent is told the call was blocked
+  PASS  the server never received it
+  PASS  the refusal is in the journal (DENIED)
+  The same secret, dressed up to look like it is under notes/:
+  agent got: {"tool": "read_file", "arguments": {"path": "notes/../../outside-secret.txt"}, "is_error": true, "text": "Deadstop blocked `read_file`: no rule matches (default deny)"}
+  agent got: {"tool": "read_file", "arguments": {"path": "notes/innocent.txt"}, "is_error": true, "text": "Deadstop blocked `read_file`: no rule matches (default deny)"}
+  PASS  a ../ traversal out of notes/ is blocked
+  PASS  a symlink in notes/ pointing outside the workspace is blocked
+  PASS  the server received none of the three
+
+== Act 2: an allowed call is written to the journal before it runs
+  agent got: {"tool": "read_file", "arguments": {"path": "notes/plan.txt"}, "is_error": false, "text": "Quarterly plan: ship the demo.\n"}
+  PASS  the call ran and returned the file
+  PASS  INTENT was journaled before the server received the call, RESULT after
+  Now the same allowed call, with a journal that cannot be written:
+  agent got: {"tool": "read_file", "arguments": {"path": "notes/plan.txt"}, "is_error": true, "text": "Deadstop blocked `read_file`: journal unavailable (cannot read journal: [Errno 21] Is a directory: '/tmp/demo/deadstop-state-unwritable/journal.jsonl'); no record, no execution"}
+  PASS  no record, no execution: the call was refused
+  PASS  the server never received it
+
+== Act 3: a journal rewritten in full is detected against a signed receipt
+  operator: signing key kept in operator-only/keys; public key 4ab4c0987f7ef439...
+  operator: signed checkpoint: 5 records, head 6adadb18a8a27b28..., key 99cbb9bd1067ba61; receipt written to /tmp/demo/operator-only/receipts/receipt.json
+  PASS  before tampering: the journal matches the receipt
+  attacker: rewrote 3 record(s), recomputed 5 hashes, emptied the checkpoint store
+  deadstop verify                         -> ok: 5 records intact
+  PASS  the hash chain alone cannot see a full rewrite (expected: it passes)
+  deadstop verify --public-key (no receipt) -> ok: 5 records intact
+  PASS  the local checkpoint store is not an anchor: emptied, so this passes too (expected)
+  deadstop verify --receipt                -> FAILED: records 1..5 do not match the signed checkpoint (rewritten)
+  PASS  with the kept receipt, the rewrite is detected
+
+Limits (THREAT_MODEL.md): detection, not prevention; records after the newest receipt are
+unprotected; the signing key must live outside the agent's reach; the wrapped server is not sandboxed;
+paths are checked by name when the call is decided; the server opens the file later, so a symlink
+swapped in between is not caught (servers should open with O_NOFOLLOW / RESOLVE_BENEATH).
+DEMO PASSED

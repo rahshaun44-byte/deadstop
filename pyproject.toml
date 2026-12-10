@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deadstop"
+version = "0.1.0.dev0"
+description = "Local-first security layer for autonomous AI agents: fail-closed policy, pre-execution journal, single-use approvals."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["cryptography>=42"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+integration = ["mcp>=2.3"]
+
+[project.scripts]
+deadstop = "deadstop.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

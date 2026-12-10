@@ -1,0 +1,10 @@
+# Demo policy: the agent may read files under notes/ in the workspace. Everything else is denied.
+# run_demo.sh fills in @WORKSPACE@. `paths` resolves the argument against the workspace (following
+# symlinks) and refuses anything that lands outside it, before matching the glob.
+default = "deny"
+workspace = "@WORKSPACE@"
+
+[[rule]]
+tool = "read_file"
+paths = { path = "notes/*" }
+decision = "allow"

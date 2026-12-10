@@ -1,0 +1,106 @@
+# Example Deadstop policy for Claude Code built-in tools. Replace the workspace path.
+# First matching rule wins; anything not matched is denied. Deadstop can only take permission
+# away: Claude Code's own permission settings still apply to everything allowed here.
+default = "deny"
+workspace = "/home/me/project"
+
+# Never let the agent edit the settings that register the hook.
+[[rule]]
+tool = "Edit"
+paths = { file_path = ".claude/*" }
+decision = "deny"
+
+[[rule]]
+tool = "Write"
+paths = { file_path = ".claude/*" }
+decision = "deny"
+
+# Never let any tool read, change or search common secret files: .env files, SSH and TLS keys,
+# package-registry and cloud credentials, Terraform state. `paths` resolves the argument first,
+# so a symlink or ../ that lands on one is caught. The match is by file name: a secret kept
+# under another name (notes/passwords.txt) is not caught, so add your own names here.
+# These rules come before the allows below: first matching rule wins.
+[[rule]]
+tool = "*"
+paths = { file_path = [
+    ".env*", "id_rsa*", "id_dsa*", "id_ecdsa*",
+    "id_ed25519*", ".npmrc", ".pypirc", ".netrc",
+    ".git-credentials", ".pgpass", ".my.cnf", ".htpasswd",
+    "credentials.json", "service-account*.json", ".ssh", ".ssh/*",
+    ".aws", ".aws/*", ".gnupg", ".gnupg/*",
+    ".kube", ".kube/*", ".docker/config.json", "*/.env*",
+    "*/id_rsa*", "*/id_dsa*", "*/id_ecdsa*", "*/id_ed25519*",
+    "*/.npmrc", "*/.pypirc", "*/.netrc", "*/.git-credentials",
+    "*/.pgpass", "*/.my.cnf", "*/.htpasswd", "*/credentials.json",
+    "*/service-account*.json", "*/.ssh", "*/.ssh/*", "*/.aws",
+    "*/.aws/*", "*/.gnupg", "*/.gnupg/*", "*/.kube",
+    "*/.kube/*", "*/.docker/config.json", "*.pem", "*.key",
+    "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "*.tfvars", "*.tfstate*",
+    "secrets.y*ml", "secrets.json", "*/secrets.y*ml", "*/secrets.json",
+] }
+decision = "deny"
+
+[[rule]]
+tool = "*"
+paths = { path = [
+    ".env*", "id_rsa*", "id_dsa*", "id_ecdsa*",
+    "id_ed25519*", ".npmrc", ".pypirc", ".netrc",
+    ".git-credentials", ".pgpass", ".my.cnf", ".htpasswd",
+    "credentials.json", "service-account*.json", ".ssh", ".ssh/*",
+    ".aws", ".aws/*", ".gnupg", ".gnupg/*",
+    ".kube", ".kube/*", ".docker/config.json", "*/.env*",
+    "*/id_rsa*", "*/id_dsa*", "*/id_ecdsa*", "*/id_ed25519*",
+    "*/.npmrc", "*/.pypirc", "*/.netrc", "*/.git-credentials",
+    "*/.pgpass", "*/.my.cnf", "*/.htpasswd", "*/credentials.json",
+    "*/service-account*.json", "*/.ssh", "*/.ssh/*", "*/.aws",
+    "*/.aws/*", "*/.gnupg", "*/.gnupg/*", "*/.kube",
+    "*/.kube/*", "*/.docker/config.json", "*.pem", "*.key",
+    "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "*.tfvars", "*.tfstate*",
+    "secrets.y*ml", "secrets.json", "*/secrets.y*ml", "*/secrets.json",
+] }
+decision = "deny"
+
+# Read and edit files inside the workspace (symlinks and ../ leading out are refused).
+[[rule]]
+tool = "Read"
+paths = { file_path = "*" }
+decision = "allow"
+
+[[rule]]
+tool = "Edit"
+paths = { file_path = "*" }
+decision = "allow"
+
+[[rule]]
+tool = "Write"
+paths = { file_path = "*" }
+decision = "allow"
+
+# Glob lists file names only; it must name a path inside the workspace (calls without one are
+# denied).
+[[rule]]
+tool = "Glob"
+paths = { path = "*" }
+decision = "allow"
+
+# Grep returns file contents, and its `path` (a directory) does not show which files it will
+# search: a .env inside that directory would be read. So Grep waits for a single-use approval.
+# To allow it on folders you know hold no secrets, add rules like this one above it:
+#   [[rule]]
+#   tool = "Grep"
+#   paths = { path = "src*" }
+#   decision = "allow"
+[[rule]]
+tool = "Grep"
+decision = "hold"
+
+# Shell commands wait for a single-use human approval: deadstop pending / deadstop approve ID.
+[[rule]]
+tool = "Bash"
+decision = "hold"
+
+[[rule]]
+tool = "TodoWrite"
+decision = "allow"

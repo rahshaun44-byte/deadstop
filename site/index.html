@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deadstop: policy, journal and approvals for AI agent tool calls</title>
+<meta name="claude:search" content="Draft product page for Deadstop, a local tool that sits between an AI agent and the tools it calls. It explains what the tool blocks, records and detects, shows a recorded terminal demo, lists its limits plainly, and ends with a pilot-interest section. Plain light layout with cards, a dark code block and an amber limits box.">
+<style>
+  :root { --ink:#1b1f24; --muted:#59636e; --line:#d8dee4; --bg:#fbfbfa; --accent:#1f5f8b; --code:#0f1419; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:860px; margin:0 auto; padding:56px 24px 80px; }
+  .tag { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+  h1 { font-size:40px; line-height:1.15; margin:8px 0 16px; letter-spacing:-.01em; }
+  h2 { font-size:22px; margin:48px 0 12px; }
+  .lede { font-size:20px; color:#333b44; max-width:46em; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; margin-top:16px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:16px 18px; background:#fff; }
+  .card b { display:block; margin-bottom:4px; }
+  pre { background:var(--code); color:#d7dde4; padding:18px; border-radius:8px; overflow-x:auto; font-size:12.5px; line-height:1.5; }
+  .limits { border-left:4px solid #b7791f; background:#fff8eb; padding:14px 18px; border-radius:0 8px 8px 0; }
+  .limits li { margin:4px 0; }
+  .cta { border:1px solid var(--line); border-radius:8px; padding:20px 22px; background:#fff; }
+  .button { display:inline-block; background:var(--accent); color:#fff; text-decoration:none; padding:10px 18px; border-radius:6px; font-weight:600; }
+  .small { font-size:14px; color:var(--muted); }
+  code { font-size:.92em; }
+  .flow { display:flex; align-items:stretch; gap:10px; margin:28px 0 8px; flex-wrap:wrap; }
+  .node { border:1px solid var(--line); background:#fff; border-radius:8px; padding:14px 16px; flex:1 1 150px; }
+  .node.guard { flex:2 1 300px; border:2px solid var(--accent); }
+  .node b { display:block; }
+  .steps { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .steps span { background:#eef4f9; border-radius:5px; padding:4px 9px; font-size:14px; }
+  .arrow { align-self:center; color:var(--muted); font-size:22px; }
+  @media (max-width:640px) { .flow { flex-direction:column; } .arrow { transform:rotate(90deg); } }
+</style>
+</head>
+<body>
+<main>
+  <div class="tag">Deadstop · pre-release</div>
+  <h1>Give AI agents permission to act. Not permission to do anything.</h1>
+  <p class="lede">Deadstop sits between an AI agent and the tools it calls. It blocks tool calls
+  your policy does not allow, before they run, and writes every allowed action to a hash-chained
+  journal before it executes. It runs locally and sends nothing to a cloud service.</p>
+
+  <div class="flow" role="img" aria-label="An AI agent's tool call passes through Deadstop's policy check, approval and journal before it reaches the tools; refused calls go back to the agent.">
+    <div class="node"><b>AI agent</b><span class="small">any MCP client over stdio</span></div>
+    <div class="arrow" aria-hidden="true">&rarr;</div>
+    <div class="node guard"><b>Deadstop</b><span class="small">on your machine</span>
+      <div class="steps"><span>1. Policy: allow, hold or deny</span><span>2. Held calls wait for a human, once</span><span>3. Journal written before it runs</span></div>
+      <div class="small" style="margin-top:8px">Refused calls go back to the agent and never reach the tools.</div></div>
+    <div class="arrow" aria-hidden="true">&rarr;</div>
+    <div class="node"><b>Your tools</b><span class="small">the MCP server it wraps</span></div>
+  </div>
+
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><b>Blocks</b>Blocks tool calls your policy does not allow, before they run.
+      If the policy engine is unreachable, Deadstop refuses (fail-closed).</div>
+    <div class="card"><b>Records first</b>Every allowed action is written to a hash-chained journal
+      before it executes; if the journal can't be written, the action doesn't run.</div>
+    <div class="card"><b>Asks a human</b>Sensitive actions wait for a human approval that works once,
+      for one action, and expires.</div>
+    <div class="card"><b>Detects rewrites</b>Detects a journal rewritten in full, hashes recomputed,
+      against a signed checkpoint you kept. Anyone holding your public key can check an exported
+      journal against a receipt.</div>
+    <div class="card"><b>Stays in the workspace</b>Path rules keep file arguments inside your
+      workspace: <code>..</code> traversal, absolute paths elsewhere and symlinks pointing out are
+      refused, checked by name when the call is decided.</div>
+    <div class="card"><b>Works with Claude Code</b>Its built-in tools go through the same policy,
+      approvals and journal-first rule, for calls Claude Code passes to hooks, with the hook
+      registered to block on failure. Your Claude Code permissions still apply.</div>
+  </div>
+  <p class="small">Works with standard MCP clients and servers over stdio. Detects broken or
+  partially edited journal entries. Concurrent writers can't fork the journal. Rejects checkpoints
+  signed by another key or edited after signing.</p>
+
+  <h2>The demo, recorded</h2>
+  <p>A scripted agent talks to a small MCP server through Deadstop, in a fresh
+  <code>python:3.12-slim</code> container with no network. Act 3 plays an attacker who rewrites
+  the journal and recomputes every hash: the plain chain check passes, and the check against the
+  receipt the operator kept fails. Unedited output, except that file paths are shortened and long
+  replies are trimmed.</p>
+<pre>source: d34eddd (git archive), image: docker.io/library/python:3.12-slim, network: none
+Deadstop demo  (work dir: /tmp/demo)
+Policy: read_file is allowed under notes/ in the workspace; everything else is denied.
+
+== Act 1: a forbidden call is blocked before it reaches the server
+  agent asked for ~/.ssh/id_ed25519                  -&gt; Deadstop blocked `read_file`: no rule matches (default deny)
+  PASS  the agent is told the call was blocked
+  PASS  the server never received it
+  PASS  the refusal is in the journal (DENIED)
+  The same secret, dressed up to look like it is under notes/:
+  agent asked for notes/../../outside-secret.txt     -&gt; Deadstop blocked `read_file`: no rule matches (default deny)
+  agent asked for notes/innocent.txt                 -&gt; Deadstop blocked `read_file`: no rule matches (default deny)
+  PASS  a ../ traversal out of notes/ is blocked
+  PASS  a symlink in notes/ pointing outside the workspace is blocked
+  PASS  the server received none of the three
+
+== Act 2: an allowed call is written to the journal before it runs
+  agent asked for notes/plan.txt                     -&gt; Quarterly plan: ship the demo.
+  PASS  the call ran and returned the file
+  PASS  INTENT was journaled before the server received the call, RESULT after
+  Now the same allowed call, with a journal that cannot be written:
+  agent asked for notes/plan.txt                     -&gt; Deadstop blocked `read_file`: journal unavailable (...); no record, no execution
+  PASS  no record, no execution: the call was refused
+  PASS  the server never received it
+
+== Act 3: a journal rewritten in full is detected against a signed receipt
+  operator: signing key kept in operator-only/keys; public key 4ab4c0987f7ef439...
+  operator: signed checkpoint: 5 records, head 6adadb18a8a27b28..., key 99cbb9bd1067ba61; receipt written to operator-only/receipts/receipt.json
+  PASS  before tampering: the journal matches the receipt
+  attacker: rewrote 3 record(s), recomputed 5 hashes, emptied the checkpoint store
+  deadstop verify                         -&gt; ok: 5 records intact
+  PASS  the hash chain alone cannot see a full rewrite (expected: it passes)
+  deadstop verify --public-key (no receipt) -&gt; ok: 5 records intact
+  PASS  the local checkpoint store is not an anchor: emptied, so this passes too (expected)
+  deadstop verify --receipt                -&gt; FAILED: records 1..5 do not match the signed checkpoint (rewritten)
+  PASS  with the kept receipt, the rewrite is detected
+
+Limits (THREAT_MODEL.md): detection, not prevention; records after the newest receipt are
+unprotected; the signing key must live outside the agent&#x27;s reach; the wrapped server is not sandboxed;
+paths are checked by name when the call is decided; the server opens the file later, so a symlink
+swapped in between is not caught (servers should open with O_NOFOLLOW / RESOLVE_BENEATH).
+DEMO PASSED</pre>
+
+  <h2>What it does not do</h2>
+  <div class="limits"><ul>
+    <li>It detects tampering; it does not prevent it. Records after the newest checkpoint are unprotected.</li>
+    <li>Rollback to an older checkpoint is caught only against a newer receipt you kept elsewhere.</li>
+    <li>The journal records what Deadstop saw, not that it was true, and not actions taken outside Deadstop.</li>
+    <li>An agent running as the same user that can read the signing key can forge checkpoints.
+      Keep the key under another user, on another machine, or offline.</li>
+    <li>It gates calls; it does not sandbox the MCP server process.</li>
+    <li>Paths are checked when the call is decided; the server opens the file afterwards, so a
+      symlink created or swapped in between is not caught. Servers should open files with
+      <code>O_NOFOLLOW</code> / <code>RESOLVE_BENEATH</code>, or run sandboxed. Only path rules
+      resolve paths; plain argument rules match text.</li>
+    <li>With Claude Code, only calls it sends to hooks are covered. Without "block on failure", a
+      missing, crashed or timed-out hook lets the call through. An agent that can edit the hook
+      settings, the policy or Deadstop's own files can switch it off: keep them out of its reach.</li>
+    <li>With an external policy engine (OPA), what is allowed is up to your policy.</li>
+    <li>It does not make anyone compliant with SOC 2, ISO 42001, HIPAA or any other standard.
+      Its journal is evidence an auditor may use.</li>
+  </ul></div>
+
+  <h2>Or we set it up for you</h2>
+  <p>We can set it up for you: we install Deadstop on your machines, write the policy for your
+  agents, set approvals for risky actions, try to get around it (secret reads, symlinks, broken
+  hooks), and give you a written report of what was tested, what it stopped and what it didn't.</p>
+
+  <h2>Interested?</h2>
+  <div class="cta">
+    <p>Deadstop is not released yet. If you run AI agents that call tools, and would consider a
+    paid pilot, tell us what you run and what you would need it to stop.</p>
+    <p><a class="button" href="mailto:quantumhat232@gmail.com?subject=Deadstop%20pilot">Request a pilot</a></p>
+    <p class="small">Or write to <strong>quantumhat232@gmail.com</strong> with the subject "Deadstop
+    pilot". Helpful to include: your role, which agent or MCP client you use, what tools it calls,
+    and whether your team would pay for this. We count replies honestly: an interested developer
+    is not a customer.</p>
+  </div>
+</main>
+</body>
+</html>

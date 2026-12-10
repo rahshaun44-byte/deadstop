@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "deadstop --policy /home/me/project-policy.toml hook", "timeout": 30, "onFailure": "block"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "deadstop --policy /home/me/project-policy.toml hook", "timeout": 30}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "deadstop --policy /home/me/project-policy.toml hook", "timeout": 30}]}
+    ]
+  }
+}
