@@ -117,3 +117,31 @@ def test_concurrent_approval_redeem_allows_exactly_one(tmp_path):
     assert outcomes.count(True) == 1
     assert outcomes.count(False) == n_workers - 1
 
+
+
+# -- privacy: held arguments and journal digests (audit 2026-12-11, F1/F2)
+
+def test_expired_hold_is_deleted_from_disk(tmp_path):
+    a = Approvals(tmp_path)
+    p = a.hold("send_email", {"to": "jane@example.test"})
+    held = tmp_path / "pending" / f"{p.request_id}.json"
+    assert held.exists()
+    assert a.pending(now=p.created + 601) == []
+    assert not held.exists()
+
+
+def test_hold_within_ttl_is_kept(tmp_path):
+    a = Approvals(tmp_path)
+    p = a.hold("send_email", {"to": "jane@example.test"})
+    assert [q.request_id for q in a.pending(now=p.created + 599)] == [p.request_id]
+
+
+def test_journal_cannot_confirm_a_guessed_argument(gate):
+    from deadstop.approvals import request_digest
+    args = {"to": "jane@example.test"}
+    gate.check("read_file", args)
+    gate.check("run_shell", args)
+    gate.check("rm_rf", args)
+    assert request_digest("read_file", args) not in gate.journal.path.read_text()
+    assert request_digest("run_shell", args) not in gate.journal.path.read_text()
+    assert request_digest("rm_rf", args) not in gate.journal.path.read_text()

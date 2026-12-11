@@ -5,8 +5,11 @@ HOLD   -> runs only if an operator granted exactly this call (single use); other
           and refused with the command that approves it.
 DENY   -> refused and journaled.
 
-The journal stores the tool name, the argument names and a digest of the full call, never the
-argument values (they may contain secrets).
+The journal stores the tool name and the argument names, never the argument values (they may
+contain secrets or personal data) and no digest of them (an unkeyed digest would let anyone with the
+journal confirm a guessed value). Argument values are written to disk in one place only: a HELD
+call's file under ``pending/``, deleted when the call is approved, dropped or older than the
+approval TTL. A loopback OPA, if configured, receives the full call; what it logs is its own.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import pathlib
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from deadstop.approvals import ApprovalError, Approvals, request_digest
+from deadstop.approvals import ApprovalError, Approvals
 from deadstop.journal import Journal, JournalError
 from deadstop.policy import Decision, Policy
 
@@ -42,7 +45,7 @@ class Gate:
         self.actor = actor
 
     def _summary(self, tool: str, arguments: dict) -> dict:
-        return {"tool": tool, "arg_names": sorted(arguments), "call_sha256": request_digest(tool, arguments)}
+        return {"tool": tool, "arg_names": sorted(arguments)}
 
     def _deny(self, tool: str, arguments: dict, why: str) -> GateResult:
         try:

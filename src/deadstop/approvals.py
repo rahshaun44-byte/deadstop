@@ -114,15 +114,22 @@ class Approvals:
                                 json.dumps(pending.__dict__).encode())
             return pending
 
-    def pending(self) -> list[Pending]:
+    def pending(self, now: float | None = None) -> list[Pending]:
+        """Held calls younger than DEFAULT_TTL_S. Older ones are deleted, arguments and all: a held
+        call's argument values stay on disk only until it is approved, dropped or expires."""
         if not self.pending_dir.exists():
             return []
+        now = time.time() if now is None else now
         out = []
         for f in sorted(self.pending_dir.glob("*.json")):
             try:
-                out.append(Pending(**json.loads(f.read_text(encoding="utf-8"))))
+                p = Pending(**json.loads(f.read_text(encoding="utf-8")))
             except (ValueError, TypeError):
                 continue
+            if now - p.created > DEFAULT_TTL_S:
+                f.unlink(missing_ok=True)
+                continue
+            out.append(p)
         return sorted(out, key=lambda p: p.created)
 
     def get(self, request_id: str) -> Pending:
