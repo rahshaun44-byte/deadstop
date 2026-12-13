@@ -101,7 +101,7 @@ PreToolUse, Claude Code 2.1.295+) and start from `examples/claude-code/policy.to
 - Allowed calls: the hook exits silently, so Claude Code's own permission settings still apply.
   Deadstop never answers "allow"; it can only take permission away.
 - Denied, held, or any error (bad input, bad or missing policy, unwritable journal): exit 2, the
-  call is blocked and Claude is told why. Held calls: `deadstop pending`, `deadstop approve ID`,
+  call is blocked and Claude is told why. Held calls: `deadstop pending` (each held call with its exact arguments and fingerprint), `deadstop approve ID`,
   then let Claude retry.
 - Checked live with Claude Code 2.1.337: `examples/claude-code/LIVE_CHECK.md`.
 

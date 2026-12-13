@@ -7,7 +7,7 @@
                                                                  every stored checkpoint and each receipt
     deadstop keygen [--key F]                                  create the checkpoint signing key
     deadstop checkpoint [--key F] [--out F]                    sign the journal head; --out writes a receipt
-    deadstop pending                                           calls waiting for approval
+    deadstop pending [--full]                                  each held call: exact arguments + fingerprint
     deadstop approve ID [--ttl SECONDS]                        grant one held call (interactive terminal)
     deadstop deny ID                                           drop a held call
     deadstop hook                                              Claude Code hook: one event on stdin
@@ -77,6 +77,47 @@ def _format_log_record(rec: dict) -> str:
     return f"#{seq}  {ts}Z  {event:<18s}  {tool:<16s}  {extra}".rstrip()
 
 
+def _human_s(seconds) -> str:
+    s = int(seconds)
+    if s < 120:
+        return f"{s} s"
+    if s < 7200:
+        return f"{s // 60} min" + (f" {s % 60} s" if s % 60 else "")
+    return f"{s / 3600:.1f} h"
+
+
+def _value_lines(tool: str, arguments: dict, limit: int) -> list:
+    """Every argument with its value. Values are cut only in the list view, never when approving."""
+    lines = []
+    for k in sorted(arguments):
+        v = arguments[k]
+        text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        if limit and len(text) > limit:
+            text = text[:limit] + f" ... [{len(text) - limit} more chars: deadstop pending --full]"
+        note = ""
+        if tool == "Bash" and k == "timeout" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            note = f"   (ms = {_human_s(v / 1000)}: how long the command may run, set by the agent)"
+        body = text.splitlines() or [""]
+        lines.append(f"  {k}: {body[0]}{note}")
+        lines.extend("  " + " " * (len(k) + 2) + b for b in body[1:])
+    return lines
+
+
+def format_pending(p, *, full: bool = False, now=None) -> list:
+    import time as _time
+    age = (now if now is not None else _time.time()) - p.created
+    return [f"{p.request_id}  {p.tool}  fingerprint {p.digest[:12]}  held {_human_s(max(age, 0))} ago",
+            *_value_lines(p.tool, p.arguments, 0 if full else 300)]
+
+
+def format_approval(p, ttl) -> list:
+    return ["Held call. This exact call, and nothing else, is what you are approving:",
+            *format_pending(p, full=True),
+            f"Approval: once, valid {_human_s(ttl)} (--ttl {int(ttl)}). "
+            "A call that differs by one character is not covered.",
+            f"Or run it yourself and close this hold: deadstop deny {p.request_id}"]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="deadstop", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -96,7 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     cp = sub.add_parser("checkpoint")
     cp.add_argument("--key")
     cp.add_argument("--out")
-    sub.add_parser("pending")
+    pp = sub.add_parser("pending")
+    pp.add_argument("--full", action="store_true")
     a = sub.add_parser("approve")
     a.add_argument("request_id")
     a.add_argument("--ttl", type=float, default=DEFAULT_TTL_S)
@@ -178,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "pending":
             items = gate.approvals.pending()
             for p in items:
-                print(f"{p.request_id}  {p.tool}  args: {', '.join(sorted(p.arguments)) or '-'}")
+                print("\n".join(format_pending(p, full=args.full)))
             if not items:
                 print("nothing held")
             return 0
@@ -187,14 +229,15 @@ def main(argv: list[str] | None = None) -> int:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 print("deadstop: approve needs an interactive terminal", file=sys.stderr)
                 return 1
-            print(f"Held call: {p.tool}\nArguments:\n{json.dumps(p.arguments, indent=2)[:2000]}")
+            print("\n".join(format_approval(p, args.ttl)))
             if input(f"Type '{p.tool}' to approve it once: ").strip() != p.tool:
                 print("not approved")
                 return 1
             g = gate.approvals.grant(args.request_id, ttl_s=args.ttl)
             gate.journal.append("operator", "APPROVED", {"request_id": args.request_id, "tool": p.tool,
                                                          "expires": g["expires"]})
-            print(f"approved once; valid for {int(args.ttl)} s. Retry the same call.")
+            print(f"approved once (fingerprint {p.digest[:12]}); valid {_human_s(args.ttl)}. "
+                  "The agent must retry the identical call.")
             return 0
         if args.cmd == "deny":
             p = gate.approvals.deny(args.request_id)
