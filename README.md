@@ -73,6 +73,23 @@ reads (direct, `../` and symlink) are denied. It also shows the boundary: a sear
 changes an issue inside the server is not stopped by Deadstop, and only a read-only tracker
 credential stops that write. Run it with `.venv/bin/python demo/run_readonly_tracker_demo.py`.
 
+## Testing the `deadstop wrap` claim
+
+`tests/test_wrap_claim.py` checks that calls the policy denies or holds never reach the wrapped
+MCP server: an unlisted tool, a path outside the allowed glob, `../` traversal, a symlink escape,
+an absolute path and an unknown tool are refused, and the server's log of received calls stays
+empty. A control test shows that allowed calls do reach it. The policy is
+`demo/readonly_tracker_policy.toml.template`. The tests use temporary files only and need no network.
+
+```
+python -m venv .venv && .venv/bin/pip install -e ".[test]"
+.venv/bin/python -m pytest -q tests/test_wrap_claim.py
+```
+
+The limit is tested too: Deadstop gates the calls the agent sends; it does not sandbox the server.
+If an allowed tool writes something inside the server on its own, Deadstop does not stop it, though
+the journal records the call (`test_limit_server_side_write_during_allowed_call_is_not_stopped`).
+
 ## Claude Code (hook adapter)
 
 `deadstop hook` lets Claude Code's built-in tools (Bash, Read, Edit, Write, Glob, Grep, ...) and

@@ -28,6 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SERVER = HERE / "issue_tracker_server.py"
+POLICY_TEMPLATE = HERE / "readonly_tracker_policy.toml.template"
 
 
 def _find_deadstop() -> str:
@@ -135,24 +136,7 @@ def main() -> int:
 
         policy = w / "policy.toml"
         policy.write_text(
-            "\n".join([
-                'default = "deny"',
-                f'workspace = "{workspace}"',
-                "",
-                "[[rule]]",
-                'tool = "search_issues"',
-                'decision = "allow"',
-                "",
-                "[[rule]]",
-                'tool = "read_file"',
-                'paths = { path = "notes/*" }',
-                'decision = "allow"',
-                "",
-                "[[rule]]",
-                'tool = "edit_issue"',
-                'decision = "hold"',
-                "",
-            ]),
+            POLICY_TEMPLATE.read_text(encoding="utf-8").replace("@WORKSPACE@", str(workspace)),
             encoding="utf-8",
         )
 

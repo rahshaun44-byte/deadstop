@@ -1,0 +1,20 @@
+# Policy for the read-only issue-tracker demo and tests/test_wrap_claim.py.
+# The demo and the tests fill in @WORKSPACE@ with a temporary directory.
+# Allowed: search_issues, and read_file for paths under notes/ (resolved against the workspace,
+# following symlinks; anything that lands outside it is refused before the glob is matched).
+# Held for a single-use human approval: edit_issue. Everything else is denied.
+default = "deny"
+workspace = "@WORKSPACE@"
+
+[[rule]]
+tool = "search_issues"
+decision = "allow"
+
+[[rule]]
+tool = "read_file"
+paths = { path = "notes/*" }
+decision = "allow"
+
+[[rule]]
+tool = "edit_issue"
+decision = "hold"
