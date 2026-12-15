@@ -4,7 +4,7 @@
 
 *Give AI agents permission to act. Not permission to do anything.*
 
-**[Assay Verified: ASSAY-2026-0001](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/)** (ChalkBadger)
+[![Assay: stops denied calls · deadstop v0.1.2](https://img.shields.io/endpoint?url=https://assay.chalkbadger.com/badges/ASSAY-2026-0001.json)](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/)
 
 Deadstop (`v0.1.2` | Apache-2.0) is a local tool that sits between an AI agent and the tools it calls. It runs locally and sends nothing to a cloud service. It combines native **Claude Code hook enforcement** with a **stdio MCP proxy** (`deadstop wrap`) so tool calls are evaluated against a default-deny policy and written to a hash-chained journal *before* execution.
 
