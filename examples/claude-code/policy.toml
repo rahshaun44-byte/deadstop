@@ -78,11 +78,23 @@ tool = "Write"
 paths = { file_path = "*" }
 decision = "allow"
 
-# Glob lists file names only; it must name a path inside the workspace (calls without one are
-# denied).
+# Glob lists file names only, never contents. With a `path`, it must be inside the workspace;
+# any other path is denied. Claude Code 2.1.347 sends no `path`: Glob then searches the session's
+# working directory, which is allowed for relative patterns (not starting with / or ~; a `..`
+# segment never satisfies an allow rule).
 [[rule]]
 tool = "Glob"
 paths = { path = "*" }
+decision = "allow"
+
+[[rule]]
+tool = "Glob"
+args = { path = "*" }
+decision = "deny"
+
+[[rule]]
+tool = "Glob"
+args = { pattern = "[!/~]*" }
 decision = "allow"
 
 # Grep returns file contents, and its `path` (a directory) does not show which files it will
@@ -101,6 +113,8 @@ decision = "hold"
 tool = "Bash"
 decision = "hold"
 
+# ToolSearch only loads the schemas of tools Claude Code defers (NotebookEdit, often MCP tools); it
+# runs nothing. Without it a deferred tool is called blind and fails before this policy sees it.
 [[rule]]
-tool = "TodoWrite"
+tool = "ToolSearch"
 decision = "allow"

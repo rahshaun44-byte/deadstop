@@ -1,10 +1,14 @@
 """Stdio MCP proxy: ``deadstop wrap -- <mcp server command>``.
 
 The agent talks to Deadstop exactly as it would talk to the MCP server (newline-delimited
-JSON-RPC on stdin/stdout). Every ``tools/call`` request passes through the gate; everything else
-is relayed unchanged. Refused calls never reach the server: the agent gets a tool result with
-``isError: true`` explaining why. JSON-RPC batches containing requests are refused outright
-(fail-closed; MCP does not use batching).
+JSON-RPC on stdin/stdout). Every ``tools/call`` request passes through the gate. Only standard MCP
+methods spelled exactly (PASSTHROUGH_REQUESTS, PASSTHROUGH_NOTIFICATIONS) and the agent's own
+responses to server requests are relayed unchanged; any other method is refused with -32601 (a
+notification is dropped), so a server that reads method names loosely never sees Tools/call or
+tools/run. A server's own custom methods are refused too: that is the fail-closed choice.
+Refused calls never reach the server: the agent gets a tool result with ``isError: true``
+explaining why. Lines that are not JSON objects, objects with a duplicate key at any depth (parsers
+disagree on which one wins), and JSON-RPC batches are refused outright (MCP does not use batching).
 """
 
 from __future__ import annotations
@@ -16,6 +20,30 @@ import threading
 from typing import IO, Optional
 
 from deadstop.gate import Gate
+
+
+PASSTHROUGH_REQUESTS = frozenset({
+    "initialize", "ping", "tools/list", "resources/list", "resources/templates/list",
+    "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/list",
+    "prompts/get", "completion/complete", "logging/setLevel",
+})
+PASSTHROUGH_NOTIFICATIONS = frozenset({
+    "notifications/initialized", "notifications/cancelled", "notifications/progress",
+    "notifications/roots/list_changed",
+})
+
+
+def _no_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _error(msg_id, code: int, text: str) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": text}}
 
 
 def _refusal(msg_id, text: str) -> dict:
@@ -42,7 +70,7 @@ class Proxy:
 
     def _handle_agent_line(self, line: bytes, server_in: IO[bytes]) -> None:
         try:
-            msg = json.loads(line)
+            msg = json.loads(line, object_pairs_hook=_no_duplicate_keys)
         except ValueError:
             # Fail-closed: never forward unparseable bytes to the wrapped MCP server.
             self._to_agent({
@@ -56,7 +84,22 @@ class Proxy:
                 if isinstance(m, dict) and "id" in m and "method" in m:
                     self._to_agent(_refusal(m["id"], "Deadstop refuses JSON-RPC batches"))
             return
-        if isinstance(msg, dict) and msg.get("method") == "tools/call":
+        if not isinstance(msg, dict):
+            self._to_agent(_error(None, -32600, "Deadstop refused a JSON-RPC message that is not an object"))
+            return
+        if "method" not in msg:
+            # The agent answering a server request (sampling, roots, elicitation): pass it on.
+            if "id" not in msg or ("result" not in msg and "error" not in msg):
+                self._to_agent(_error(msg.get("id"), -32600, "Deadstop refused a message with no method"))
+                return
+        elif msg["method"] != "tools/call":
+            method = msg["method"]
+            known = PASSTHROUGH_REQUESTS if "id" in msg else PASSTHROUGH_NOTIFICATIONS
+            if not isinstance(method, str) or method not in known:
+                if "id" in msg:
+                    self._to_agent(_error(msg["id"], -32601, "Deadstop refused an unknown method (not forwarded)"))
+                return
+        if msg.get("method") == "tools/call":
             if "id" not in msg:
                 # Never forward an un-gated tools/call notification to the server.
                 return

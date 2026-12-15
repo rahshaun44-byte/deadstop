@@ -160,7 +160,8 @@ def test_example_claude_code_policy(tmp_path):
     assert d("Edit", file_path=str(ws / "src/app.py")) is Decision.ALLOW
     assert d("Read", file_path=str(tmp_path / "elsewhere.txt")) is Decision.DENY
     assert d("Bash", command="ls") is Decision.HOLD
-    assert d("Glob", pattern="*.py") is Decision.DENY      # no path: denied, as documented
+    assert d("Glob", pattern="*.py") is Decision.ALLOW     # no path (CC 2.1.347): relative pattern only
+    assert d("Glob", pattern="/etc/*") is Decision.DENY
     assert d("WebFetch", url="https://example.com") is Decision.DENY
 
 

@@ -39,6 +39,11 @@ result lies inside the workspace and its workspace-relative path matches the glo
 `/`). This is a check on the name at decision time: the server opens the file later, so a symlink
 swapped in between is not caught here (see THREAT_MODEL.md).
 
+Letter case: deny and hold rules ignore it (tool names, `args` and `paths`), so `.env*` also
+catches `.ENV`, which is the same file on a case-insensitive disk (macOS, Windows default).
+Allow rules match case exactly: widening an allow could admit a different file on a
+case-sensitive disk. Neither change can turn a decision into a less restrictive one.
+
 First matching rule wins. With [opa], the rules are not consulted; OPA must answer
 {"result": "allow" | "hold" | "deny"} (or {"result": {"decision": ...}}). If OPA is unreachable,
 slow, or answers anything else, the call is denied. OPA must be on loopback: Deadstop sends
@@ -80,6 +85,13 @@ def _has_dotdot_or_nul(value: str) -> bool:
     return "\x00" in value or ".." in value.replace("\\", "/").split("/")
 
 
+def _glob(value: str, pattern: str, fold: bool) -> bool:
+    """fnmatch without the platform's case rules: exact, or ignoring letter case when ``fold``."""
+    if fold:
+        return fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
+    return fnmatch.fnmatchcase(value, pattern)
+
+
 def _confined(value: str, workspace: str) -> Optional[str]:
     """Workspace-relative path of ``value`` after resolving it, or None if it escapes or is bad."""
     if "\x00" in value or not value:
@@ -98,19 +110,20 @@ class Rule:
     paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def matches(self, tool: str, arguments: dict[str, Any], workspace: Optional[str] = None) -> bool:
-        if not fnmatch.fnmatchcase(tool, self.tool):
+        fold = self.decision is not Decision.ALLOW  # restrictive rules ignore letter case
+        if not _glob(tool, self.tool, fold):
             return False
         strict = self.decision is not Decision.DENY  # never let `..` satisfy an allow or hold
         for name, patterns in self.args.items():
             value = arguments.get(name)
-            if not isinstance(value, str) or not any(fnmatch.fnmatchcase(value, p) for p in patterns):
+            if not isinstance(value, str) or not any(_glob(value, p, fold) for p in patterns):
                 return False
             if strict and _has_dotdot_or_nul(value):
                 return False
         for name, patterns in self.paths.items():
             value = arguments.get(name)
             rel = _confined(value, workspace) if isinstance(value, str) and workspace else None
-            if rel is None or not any(fnmatch.fnmatchcase(rel, p) for p in patterns):
+            if rel is None or not any(_glob(rel, p, fold) for p in patterns):
                 return False
         return True
 
