@@ -80,11 +80,12 @@ decision = "allow"
 
 # Glob lists file names only, never contents. With a `path`, it must be inside the workspace;
 # any other path is denied. Claude Code 2.1.347 sends no `path`: Glob then searches the session's
-# working directory, which is allowed for relative patterns (not starting with / or ~; a `..`
-# segment never satisfies an allow rule).
+# working directory, which is allowed for relative patterns (`globs` expands `{...}` braces and
+# inspects `[...]` character classes so `/`, `~`, and `..` cannot hide behind them).
 [[rule]]
 tool = "Glob"
 paths = { path = "*" }
+globs = { pattern = "*" }
 decision = "allow"
 
 [[rule]]
@@ -94,7 +95,7 @@ decision = "deny"
 
 [[rule]]
 tool = "Glob"
-args = { pattern = "[!/~]*" }
+globs = { pattern = "*" }
 decision = "allow"
 
 # Grep returns file contents, and its `path` (a directory) does not show which files it will

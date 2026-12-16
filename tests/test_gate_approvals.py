@@ -145,3 +145,45 @@ def test_journal_cannot_confirm_a_guessed_argument(gate):
     assert request_digest("read_file", args) not in gate.journal.path.read_text()
     assert request_digest("run_shell", args) not in gate.journal.path.read_text()
     assert request_digest("rm_rf", args) not in gate.journal.path.read_text()
+
+
+def test_expired_grants_pruned_on_new_grant_and_redeem(tmp_path):
+    a = Approvals(tmp_path)
+    p1 = a.hold("run_shell", {"cmd": "old"})
+    a.grant(p1.request_id, ttl_s=10, now=1000.0)
+    assert len(json.loads(a.grants_path.read_text())) == 1
+
+    # Direct redeem of expired grant still raises "expired" and removes it
+    with pytest.raises(ApprovalError, match="expired"):
+        a.redeem("run_shell", {"cmd": "old"}, now=2000.0)
+    assert json.loads(a.grants_path.read_text()) == {}
+
+    # An unredeemed expired grant is also pruned when another grant/redeem runs
+    p2 = a.hold("run_shell", {"cmd": "stale"})
+    a.grant(p2.request_id, ttl_s=10, now=1000.0)
+    p3 = a.hold("run_shell", {"cmd": "fresh"})
+    a.grant(p3.request_id, ttl_s=60, now=2000.0)
+    stored = json.loads(a.grants_path.read_text())
+    assert len(stored) == 1
+    assert next(iter(stored.values()))["request_id"] == p3.request_id
+
+
+def test_approve_cli_reports_already_approved_cleanly(tmp_path, monkeypatch, capsys):
+    from deadstop import cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "policy.toml").write_text('[[rule]]\ntool = "run_shell"\ndecision = "hold"\n')
+    monkeypatch.setenv("DEADSTOP_HOME", str(home))
+
+    a = Approvals(home)
+    p = a.hold("run_shell", {"cmd": "ls"})
+    a.grant(p.request_id, ttl_s=120)
+
+    rc = cli.main(["approve", p.request_id])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "already approved" in out and p.request_id in out
+
+    # Truly missing request still fails non-zero
+    assert cli.main(["approve", "deadbeef"]) == 2

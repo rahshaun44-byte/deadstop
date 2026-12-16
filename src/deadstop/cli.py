@@ -27,6 +27,7 @@ import io
 import json
 import os
 import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -225,7 +226,16 @@ def main(argv: list[str] | None = None) -> int:
                 print("nothing held")
             return 0
         if args.cmd == "approve":
-            p = gate.approvals.get(args.request_id)
+            try:
+                p = gate.approvals.get(args.request_id)
+            except ApprovalError:
+                existing = gate.approvals.find_grant(args.request_id)
+                if existing is not None:
+                    rem = max(0.0, float(existing["expires"]) - time.time())
+                    print(f"deadstop: request {args.request_id!r} is already approved "
+                          f"(valid {_human_s(rem)}); retry the agent call")
+                    return 0
+                raise
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 print("deadstop: approve needs an interactive terminal", file=sys.stderr)
                 return 1

@@ -102,6 +102,39 @@ class Approvals:
         msg = f"{digest}|{nonce}|{expires:.3f}".encode()
         return hmac.new(self._key(), msg, hashlib.sha256).hexdigest()
 
+    @staticmethod
+    def _is_grant_expired(entry: object, now: float) -> bool:
+        if not isinstance(entry, dict):
+            return True
+        try:
+            return now > float(entry["expires"])
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    def prune_expired_grants(self, now: float | None = None) -> int:
+        """Delete expired entries from grants.json under lock; return count removed."""
+        now = time.time() if now is None else now
+        with self._lock():
+            grants = self._grants()
+            kept = {k: v for k, v in grants.items() if not self._is_grant_expired(v, now)}
+            removed = len(grants) - len(kept)
+            if removed:
+                self._write_private(self.grants_path, json.dumps(kept).encode())
+            return removed
+
+    def find_grant(self, request_id: str, now: float | None = None) -> dict | None:
+        """Return an active unexpired grant dict for *request_id*, if present."""
+        now = time.time() if now is None else now
+        with self._lock():
+            for entry in self._grants().values():
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("request_id") == request_id
+                    and not self._is_grant_expired(entry, now)
+                ):
+                    return entry
+        return None
+
     # -- pending holds
     def hold(self, tool: str, arguments: dict | None) -> Pending:
         digest = request_digest(tool, arguments)
@@ -151,7 +184,10 @@ class Approvals:
             p = self.get(request_id)
             nonce = secrets.token_hex(8)
             expires = round(now + ttl_s, 3)
-            grants = self._grants()
+            grants = {
+                k: v for k, v in self._grants().items()
+                if not self._is_grant_expired(v, now)
+            }
             grants[p.digest] = {"nonce": nonce, "expires": expires, "tool": p.tool,
                                 "mac": self._mac(p.digest, nonce, expires), "request_id": request_id}
             self._write_private(self.grants_path, json.dumps(grants).encode())
@@ -168,7 +204,11 @@ class Approvals:
             g = grants.pop(digest, None)
             if g is None:
                 raise ApprovalError("no approval for this exact call")
-            self._write_private(self.grants_path, json.dumps(grants).encode())  # single use, even if invalid
+            kept = {
+                k: v for k, v in grants.items()
+                if not self._is_grant_expired(v, now)
+            }
+            self._write_private(self.grants_path, json.dumps(kept).encode())  # single use, even if invalid
             if not hmac.compare_digest(g.get("mac", ""), self._mac(digest, g["nonce"], g["expires"])):
                 raise ApprovalError("approval signature invalid")
             if now > g["expires"]:

@@ -28,6 +28,11 @@ A policy is a TOML file:
     paths = { path = "notes/*" }   # the argument is a filesystem path: resolved against workspace
     decision = "allow"
 
+    [[rule]]
+    tool = "Glob"
+    globs = { pattern = "*" }      # the argument is a glob pattern: confined to relative paths
+    decision = "allow"             # (rejects /, ~, .. even behind {...} braces or [...] classes)
+
     [opa]                       # optional: ask a local OPA instead of the rules above
     url = "http://127.0.0.1:8181/v1/data/deadstop/decision"
 
@@ -57,6 +62,7 @@ import fnmatch
 import ipaddress
 import json
 import os
+import re
 import posixpath
 import tomllib
 import urllib.parse
@@ -102,12 +108,209 @@ def _confined(value: str, workspace: str) -> Optional[str]:
     return os.path.relpath(real, workspace)
 
 
+_MAX_BRACE_EXPANSIONS = 256
+_EXTGLOB = re.compile(r"[?*+@!]\(")
+
+
+_POSIX_CLASSES_WITHOUT_PUNCT = frozenset({"alpha", "digit", "alnum", "upper", "lower", "xdigit", "space", "blank", "cntrl"})
+_POSIX_CLASSES_WITH_PUNCT = frozenset({"punct", "graph", "print"})
+
+
+def _char_class_matches(spec: str, targets: str) -> Optional[bool]:
+    """Return whether character class ``spec`` (inside [...]) can match any char in ``targets``, or None if invalid.
+
+    POSIX items are understood: ``[:alpha:]`` and other letter/digit/space classes match none of
+    ``/ ~ .``; ``[:punct:]``, ``[:graph:]``, ``[:print:]``, ``[=x=]`` and ``[.x.]`` are assumed to
+    match every target. An unknown class name makes the whole class invalid.
+    """
+    if not spec:
+        return None
+    negated = spec[0] in ("!", "^")
+    body = spec[1:] if negated else spec
+    if not body:
+        return None
+    matched: set[str] = set()
+    i = 0
+    while i < len(body):
+        if body[i] == "[" and i + 1 < len(body) and body[i + 1] in ":=.":
+            close = body.find(body[i + 1] + "]", i + 2)
+            if close < 0:
+                return None
+            name = body[i + 2:close]
+            if body[i + 1] == ":" and name in _POSIX_CLASSES_WITHOUT_PUNCT:
+                pass
+            elif body[i + 1] == ":" and name not in _POSIX_CLASSES_WITH_PUNCT:
+                return None
+            else:
+                matched.update(targets)
+            i = close + 2
+        elif i + 2 < len(body) and body[i + 1] == "-":
+            lo, hi = ord(body[i]), ord(body[i + 2])
+            if lo > hi:
+                return None
+            for t in targets:
+                if lo <= ord(t) <= hi:
+                    matched.add(t)
+            i += 3
+        else:
+            if body[i] in targets:
+                matched.add(body[i])
+            i += 1
+    if negated:
+        return any(t not in matched for t in targets)
+    return bool(matched)
+
+
+def _expand_brace_range(expr: str, limit: int) -> Optional[list[str]]:
+    """Expand a simple alphanumeric ``a..b`` brace range, or return None if unsafe/invalid."""
+    parts = expr.split("..")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    start, end = parts
+    if start.isdigit() and end.isdigit():
+        a, b = int(start), int(end)
+        step = 1 if a <= b else -1
+        if abs(b - a) + 1 > limit:
+            return None
+        return [str(n) for n in range(a, b + step, step)]
+    if len(start) == 1 and len(end) == 1 and start.isalpha() and end.isalpha() and start.islower() == end.islower():
+        a, b = ord(start), ord(end)
+        step = 1 if a <= b else -1
+        if abs(b - a) + 1 > limit:
+            return None
+        return [chr(c) for c in range(a, b + step, step)]
+    return None
+
+
+def _expand_braces(pattern: str, limit: int = _MAX_BRACE_EXPANSIONS) -> Optional[list[str]]:
+    """Expand ``{a,b}`` brace expressions up to ``limit`` variants; return None if unbalanced or too large."""
+    depth = 0
+    open_idx = -1
+    alts: list[str] = []
+    seg_start = -1
+    for i, ch in enumerate(pattern):
+        if ch == "{":
+            if depth == 0:
+                open_idx = i
+                seg_start = i + 1
+                alts = []
+            depth += 1
+        elif ch == ",":
+            if depth == 1:
+                alts.append(pattern[seg_start:i])
+                seg_start = i + 1
+        elif ch == "}":
+            if depth == 0:
+                return None
+            depth -= 1
+            if depth == 0:
+                alts.append(pattern[seg_start:i])
+                prefix = pattern[:open_idx]
+                suffix_list = _expand_braces(pattern[i + 1:], limit)
+                if suffix_list is None:
+                    return None
+                if len(alts) == 1 and ".." in alts[0] and "{" not in alts[0]:
+                    expanded_alts = _expand_brace_range(alts[0], limit)
+                else:
+                    expanded_alts = []
+                    for alt in alts:
+                        sub = _expand_braces(alt, limit)
+                        if sub is None or len(expanded_alts) + len(sub) > limit:
+                            return None
+                        expanded_alts.extend(sub)
+                if expanded_alts is None:
+                    return None
+                out: list[str] = []
+                for ea in expanded_alts:
+                    for suf in suffix_list:
+                        out.append(prefix + ea + suf)
+                        if len(out) > limit:
+                            return None
+                return out
+    if depth != 0:
+        return None
+    return [pattern]
+
+
+def _split_glob_segments(pattern: str) -> Optional[list[list[tuple[str, str]]]]:
+    """Split a brace-free glob into ``/``-separated segments of (``lit``|``cls``, value) atoms."""
+    segments: list[list[tuple[str, str]]] = [[]]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "/":
+            segments.append([])
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                if pattern[j] == "[" and j + 1 < n and pattern[j + 1] in ":=.":
+                    close = pattern.find(pattern[j + 1] + "]", j + 2)
+                    if close < 0:
+                        return None
+                    j = close + 2
+                else:
+                    j += 1
+            if j >= n:
+                return None
+            segments[-1].append(("cls", pattern[i + 1:j]))
+            i = j + 1
+        else:
+            segments[-1].append(("lit", ch))
+            i += 1
+    return segments
+
+
+def _atom_can_be(atom: tuple[str, str], targets: str) -> bool:
+    kind, val = atom
+    if kind == "lit":
+        return val in targets
+    return _char_class_matches(val, targets) is not False
+
+
+def _is_safe_relative_glob(expanded: str) -> bool:
+    """True only if a brace-free glob cannot match an absolute, home-relative, or ``..``-traversing path."""
+    if not expanded or "\x00" in expanded:
+        return False
+    segments = _split_glob_segments(expanded)
+    if segments is None or not segments[0]:
+        return False
+    first = segments[0][0]
+    if _atom_can_be(first, "/~"):
+        return False
+    for seg in segments:
+        if len(seg) == 2 and _atom_can_be(seg[0], ".") and _atom_can_be(seg[1], "."):
+            return False
+    return True
+
+
+def _confined_glob_variants(value: str) -> Optional[list[str]]:
+    """Expand braces in ``value`` and return variants if all are safe relative globs; else None."""
+    if not value or "\x00" in value:
+        return None
+    if _EXTGLOB.search(value):  # @(a|b) and friends are not modelled here: refuse them
+        return None
+    normalized = value.replace("\\", "/")
+    variants = _expand_braces(normalized)
+    if variants is None:
+        return None
+    if not all(_is_safe_relative_glob(v) for v in variants):
+        return None
+    return variants
+
+
 @dataclass(frozen=True)
 class Rule:
     tool: str
     decision: Decision
     args: dict[str, tuple[str, ...]] = field(default_factory=dict)
     paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    globs: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def matches(self, tool: str, arguments: dict[str, Any], workspace: Optional[str] = None) -> bool:
         fold = self.decision is not Decision.ALLOW  # restrictive rules ignore letter case
@@ -124,6 +327,11 @@ class Rule:
             value = arguments.get(name)
             rel = _confined(value, workspace) if isinstance(value, str) and workspace else None
             if rel is None or not any(_glob(rel, p, fold) for p in patterns):
+                return False
+        for name, patterns in self.globs.items():
+            value = arguments.get(name)
+            variants = _confined_glob_variants(value) if isinstance(value, str) else None
+            if variants is None or not all(any(_glob(v, p, fold) for p in patterns) for v in variants):
                 return False
         return True
 
@@ -176,14 +384,17 @@ class Policy:
                 raise PolicyError(f"rule {i + 1}: needs tool and decision allow|hold|deny") from exc
             args = raw.get("args", {})
             paths = raw.get("paths", {})
-            if not isinstance(tool, str) or not isinstance(args, dict) or not isinstance(paths, dict):
-                raise PolicyError(f"rule {i + 1}: tool, args and paths patterns must be strings")
+            globs = raw.get("globs", {})
+            if (not isinstance(tool, str) or not isinstance(args, dict)
+                    or not isinstance(paths, dict) or not isinstance(globs, dict)):
+                raise PolicyError(f"rule {i + 1}: tool, args, paths and globs patterns must be dicts of strings")
             args = {k: _patterns(v, i) for k, v in args.items()}
             paths = {k: _patterns(v, i) for k, v in paths.items()}
+            globs = {k: _patterns(v, i) for k, v in globs.items()}
             for pattern in (p for ps in paths.values() for p in ps):
                 if pattern.startswith("/") or ".." in posixpath.normpath(pattern).split("/"):
                     raise PolicyError(f"rule {i + 1}: paths patterns are relative to workspace, without ..")
-            rules.append(Rule(tool, decision, args, paths))
+            rules.append(Rule(tool, decision, args, paths, globs))
         workspace = data.get("workspace")
         if workspace is not None:
             if not isinstance(workspace, str) or not os.path.isabs(os.path.expanduser(workspace)):

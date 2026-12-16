@@ -29,15 +29,36 @@ def d(ws):
 def test_glob_without_path_is_allowed_for_relative_patterns(d):
     assert d("Glob", pattern="*.py") is A
     assert d("Glob", pattern="src/**/*.ts") is A
+    assert d("Glob", pattern="src/**/*.{ts,tsx}") is A
+    assert d("Glob", pattern="[a-z]*.py") is A
+    assert d("Glob", pattern="file[0-9].txt") is A
+    assert d("Glob", pattern="..hidden") is A
+    assert d("Glob", pattern="[[:alpha:]]*.py") is A
+    assert d("Glob", pattern="src/[[:digit:]][[:alnum:]]*.md") is A
 
 
-@pytest.mark.parametrize("pattern", ["/etc/*", "~/.ssh/*", "../*", "src/../../*", "**/../../*"])
+@pytest.mark.parametrize("pattern", [
+    "/etc/*", "~/.ssh/*", "../*", "src/../../*", "**/../../*",
+    "{/etc/passwd,x}", "{/tmp/.env,x}", "[/]etc/*",
+    "{a,{/etc/passwd,b}}", "{,}/etc/passwd", "[~]/.ssh/*",
+    "[!a]etc/*", "[^a]etc/*", "{.,.}./etc/*", "[.][.]/etc/*",
+    "[!a][!a]/etc/*", "[.-0][.-0]/etc/*", "{.../}/etc/*",
+    "\\/etc/passwd", "\\~/.ssh/*", "{/etc/passwd", "[abc",
+    "[[:punct:]]etc/passwd", "[[:graph:]]etc/*", "[![:alpha:]]etc/*", "[[=/=]]etc/*",
+    "[[.~.]]/.ssh/*", "[[:bogus:]]x", "[[:alpha:]", "[[:punct:]][[:punct:]]/etc/*",
+    "@(/etc/passwd|x)", "+(/etc|x)/passwd", "!(x)/etc/*", "*(/etc)/passwd", "?(/etc)/passwd",
+    "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+])
 def test_glob_without_path_cannot_leave_the_working_directory(d, pattern):
     assert d("Glob", pattern=pattern) is D
 
 
 def test_glob_with_a_path_must_stay_inside_the_workspace(d, ws, tmp_path):
     assert d("Glob", pattern="*.py", path=str(ws / "src")) is A
+    assert d("Glob", pattern="src/**/*.{ts,tsx}", path=str(ws)) is A
+    assert d("Glob", pattern="{/etc/passwd,x}", path=str(ws / "src")) is D
+    assert d("Glob", pattern="[/]etc/*", path=str(ws / "src")) is D
+    assert d("Glob", pattern="../*", path=str(ws / "src")) is D
     assert d("Glob", pattern="*.py", path=str(tmp_path)) is D
     assert d("Glob", pattern="*", path="/etc") is D
     assert d("Glob", pattern="*", path=str(ws / ".ssh")) is D
