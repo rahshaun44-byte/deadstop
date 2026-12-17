@@ -26,11 +26,14 @@ import os
 import sys
 from typing import Callable
 
+from deadstop._fs import ensure_private_dir, loads_strict, read_private_bytes, write_private_atomic
 from deadstop.gate import Gate
 from deadstop.journal import JournalError
 
 PRE = "PreToolUse"
 POSTS = {"PostToolUse": True, "PostToolUseFailure": False}
+MAX_HOOK_BYTES = 1024 * 1024
+MAX_JSON_DEPTH = 64
 
 
 def _block(msg: str) -> int:
@@ -53,10 +56,11 @@ def _pre(gate: Gate, event: dict) -> int:
     tid = event.get("tool_use_id")
     if isinstance(tid, str) and tid:
         d, path = _inflight_path(gate, tid)
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump({"tool": tool, "intent": result.intent_hash}, fh)
+        ensure_private_dir(d)
+        write_private_atomic(
+            path,
+            json.dumps({"tool": tool, "intent": result.intent_hash}).encode("utf-8"),
+        )
     return 0
 
 
@@ -66,8 +70,11 @@ def _post(gate: Gate, event: dict, ok: bool) -> int:
         return 0
     _, path = _inflight_path(gate, tid)
     try:
-        pending = json.loads(path.read_text())
-    except (OSError, ValueError):
+        raw = read_private_bytes(path)
+        pending = loads_strict(raw.decode("utf-8"))
+        if not isinstance(pending, dict):
+            return 0
+    except (OSError, UnicodeDecodeError, ValueError):
         return 0  # no intent recorded for this call (it was not gated, or already recorded)
     if ok and isinstance(event.get("tool_response"), dict) and event["tool_response"].get("is_error"):
         ok = False
@@ -83,8 +90,10 @@ def run(make_gate: Callable[[], Gate], stdin=None) -> int:
     """Handle one hook event. Every failure on PreToolUse blocks (exit 2)."""
     event_name = None
     try:
-        raw = (stdin or sys.stdin).read()
-        event = json.loads(raw)
+        raw = (stdin or sys.stdin).read(MAX_HOOK_BYTES + 1)
+        if len(raw) > MAX_HOOK_BYTES:
+            raise ValueError(f"hook event exceeds maximum size of {MAX_HOOK_BYTES} bytes")
+        event = loads_strict(raw, max_depth=MAX_JSON_DEPTH)
         if not isinstance(event, dict):
             raise ValueError("event is not a JSON object")
         event_name = event.get("hook_event_name")

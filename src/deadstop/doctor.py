@@ -31,7 +31,14 @@ class Check:
     detail: str
 
 
-def _check_policy(policy_path: pathlib.Path) -> list[Check]:
+def _inside_workspace(path: pathlib.Path, workspace: str) -> bool:
+    try:
+        return os.path.commonpath([workspace, os.path.realpath(path)]) == workspace
+    except ValueError:
+        return False
+
+
+def _check_policy(policy_path: pathlib.Path, home: Optional[pathlib.Path] = None) -> list[Check]:
     if not policy_path.exists():
         return [Check("FAIL", "policy", f"not found at {policy_path} (hook will fail closed; wrap denies all)")]
     try:
@@ -40,6 +47,16 @@ def _check_policy(policy_path: pathlib.Path) -> list[Check]:
         return [Check("FAIL", "policy", f"invalid policy at {policy_path}: {exc}")]
 
     out = [Check("PASS", "policy", f"loaded {policy_path} ({len(policy.rules)} rule(s), default=deny)")]
+    if policy.workspace:
+        if _inside_workspace(policy_path, policy.workspace) or (
+            home is not None and _inside_workspace(home, policy.workspace)
+        ):
+            out.append(Check(
+                "WARN",
+                "workspace-isolation",
+                f"policy or state directory sits inside configured workspace {policy.workspace}; "
+                "move enforcement files outside the agent-writable workspace",
+            ))
     for i, rule in enumerate(policy.rules, start=1):
         if rule.decision is Decision.ALLOW and rule.tool.lower() in SHELL_TOOLS and not rule.args:
             out.append(Check(
@@ -53,9 +70,19 @@ def _check_policy(policy_path: pathlib.Path) -> list[Check]:
 
 def _check_journal(home: pathlib.Path) -> list[Check]:
     journal_path = home / "journal.jsonl"
+    if home.is_symlink():
+        return [Check("FAIL", "journal", f"state dir {home} is a symlink; refusing")]
+    if journal_path.is_symlink():
+        return [Check("FAIL", "journal", f"{journal_path} is a symlink; refusing")]
     if journal_path.is_dir():
         return [Check("FAIL", "journal", f"{journal_path} is a directory (no record, no execution will block all calls)")]
     if home.exists():
+        try:
+            st = os.lstat(home)
+        except OSError as exc:
+            return [Check("FAIL", "journal", f"cannot stat state dir {home}: {exc}")]
+        if st.st_mode & 0o002:
+            return [Check("FAIL", "journal", f"state dir {home} is world-writable; refusing")]
         if not os.access(home, os.W_OK | os.X_OK):
             return [Check("FAIL", "journal", f"state dir {home} is not writable")]
     else:
@@ -148,6 +175,23 @@ def _check_claude_settings(settings_path: pathlib.Path, explicit: bool) -> list[
         else:
             out.append(Check("PASS", "claude-hook-onFailure", 'PreToolUse hook sets `"onFailure": "block"`'))
 
+        matcher = h.get("matcher")
+        if matcher is not None and matcher not in ("", "*", ".*"):
+            out.append(Check(
+                "WARN",
+                "claude-hook-matcher",
+                f"PreToolUse matcher {matcher!r} does not cover all tools; unmatched tools bypass Deadstop",
+            ))
+
+        if "timeout" in h:
+            timeout_val = h["timeout"]
+            if isinstance(timeout_val, bool) or not isinstance(timeout_val, (int, float)) or timeout_val <= 0:
+                out.append(Check(
+                    "WARN",
+                    "claude-hook-timeout",
+                    f"PreToolUse hook has invalid timeout {timeout_val!r}",
+                ))
+
         if "--policy" in tokens:
             idx = tokens.index("--policy")
             if idx + 1 < len(tokens):
@@ -171,7 +215,7 @@ def run_doctor(
         else pathlib.Path.home() / ".claude" / "settings.json"
     )
     checks: list[Check] = []
-    checks.extend(_check_policy(resolved_policy))
+    checks.extend(_check_policy(resolved_policy, home=resolved_home))
     checks.extend(_check_journal(resolved_home))
     checks.extend(_check_claude_settings(resolved_claude, explicit=explicit_claude))
     return checks

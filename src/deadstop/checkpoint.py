@@ -39,6 +39,13 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from deadstop._fs import (
+    O_NOFOLLOW,
+    ensure_private_dir,
+    loads_strict,
+    open_private_file,
+    read_private_bytes,
+)
 from deadstop.journal import ZERO, Journal, JournalError, Verification, canonical, verify_lines
 
 FORMAT = "deadstop-checkpoint/1"
@@ -65,13 +72,17 @@ def _public_hex(priv: Ed25519PrivateKey) -> str:
 def generate_key(path: os.PathLike | str | None = None) -> str:
     """Create a new signing key (refuses to overwrite one). Returns the public key, hex."""
     path = pathlib.Path(path) if path else default_key_path()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ensure_private_dir(path.parent, error_cls=CheckpointError)
     priv = Ed25519PrivateKey.generate()
     raw = priv.private_bytes_raw()
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW, 0o600)
     except FileExistsError as exc:
         raise CheckpointError(f"a signing key already exists at {path}; refusing to overwrite") from exc
+    except OSError as exc:
+        raise CheckpointError(f"cannot create signing key at {path}: {exc}") from exc
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(raw)
         fh.flush()
@@ -82,7 +93,7 @@ def generate_key(path: os.PathLike | str | None = None) -> str:
 def load_key(path: os.PathLike | str | None = None) -> Ed25519PrivateKey:
     path = pathlib.Path(path) if path else default_key_path()
     try:
-        raw = path.read_bytes()
+        raw = read_private_bytes(path, strict_0600=True, error_cls=CheckpointError)
     except FileNotFoundError as exc:
         raise CheckpointError(f"no signing key at {path}; run `deadstop keygen`") from exc
     if len(raw) != 32:
@@ -150,8 +161,13 @@ class CheckpointStore:
         self.path = pathlib.Path(path)
 
     def append(self, cp: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        ensure_private_dir(self.path.parent, error_cls=CheckpointError)
+        fd = open_private_file(
+            self.path,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            0o600,
+            error_cls=CheckpointError,
+        )
         try:
             os.write(fd, canonical(cp) + b"\n")
             os.fsync(fd)
@@ -160,8 +176,18 @@ class CheckpointStore:
 
     def all(self) -> list[dict]:
         try:
-            return [json.loads(l) for l in self.path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            raw = read_private_bytes(
+                self.path,
+                strict_0600=False,
+                check_writable=False,
+                error_cls=CheckpointError,
+            )
+            return [
+                loads_strict(line)
+                for line in raw.decode("utf-8").splitlines()
+                if line.strip()
+            ]
         except FileNotFoundError:
             return []
-        except ValueError as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             raise CheckpointError("checkpoint store is corrupt") from exc

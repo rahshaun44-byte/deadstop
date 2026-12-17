@@ -61,15 +61,28 @@ import enum
 import fnmatch
 import ipaddress
 import json
+import math
 import os
 import posixpath
 import re
+import socket
 import string
 import tomllib
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+from deadstop._fs import loads_strict
+
+MAX_OPA_RESPONSE_BYTES = 64 * 1024
+MIN_OPA_TIMEOUT_S = 0.05
+MAX_OPA_TIMEOUT_S = 30.0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("OPA redirects are forbidden")
 
 
 class Decision(str, enum.Enum):
@@ -371,7 +384,27 @@ def _loopback_only(url: str) -> str:
     host = parsed.hostname or ""
     if parsed.scheme not in ("http", "https"):
         raise PolicyError(f"OPA url must be http(s): {url!r}")
-    if host != "localhost":
+    if parsed.username is not None or parsed.password is not None:
+        raise PolicyError(f"OPA url must not contain userinfo: {url!r}")
+    if not host:
+        raise PolicyError(f"OPA url must specify a loopback host: {url!r}")
+    if host.lower() == "localhost":
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise PolicyError(f"OPA localhost resolution failed: {exc}") from exc
+        if not infos:
+            raise PolicyError("OPA localhost resolved to no addresses")
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+            except ValueError as exc:
+                raise PolicyError(f"OPA localhost resolved to invalid address {addr!r}") from exc
+            if not ip_obj.is_loopback:
+                raise PolicyError(f"OPA localhost resolved to non-loopback address {addr!r}")
+    else:
         try:
             if not ipaddress.ip_address(host).is_loopback:
                 raise PolicyError(f"OPA must be on loopback, not {host!r}")
@@ -423,8 +456,18 @@ class Policy:
         if any(r.paths for r in rules) and workspace is None:
             raise PolicyError("paths rules need a workspace")
         opa = data.get("opa", {})
+        if not isinstance(opa, dict):
+            raise PolicyError("[opa] must be a table")
         url = _loopback_only(opa["url"]) if "url" in opa else None
-        return cls(tuple(rules), url, float(opa.get("timeout_s", 2.0)), workspace)
+        raw_timeout = opa.get("timeout_s", 2.0)
+        if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+            raise PolicyError("opa.timeout_s must be a number")
+        timeout_s = float(raw_timeout)
+        if not math.isfinite(timeout_s) or not (MIN_OPA_TIMEOUT_S <= timeout_s <= MAX_OPA_TIMEOUT_S):
+            raise PolicyError(
+                f"opa.timeout_s must be between {MIN_OPA_TIMEOUT_S} and {MAX_OPA_TIMEOUT_S} seconds"
+            )
+        return cls(tuple(rules), url, timeout_s, workspace)
 
     @classmethod
     def load(cls, path) -> "Policy":
@@ -443,14 +486,22 @@ class Policy:
     def _ask_opa(self, tool: str, arguments: dict, actor: str) -> Verdict:
         body = json.dumps({"input": {"tool": tool, "arguments": arguments, "actor": actor}}).encode()
         req = urllib.request.Request(self.opa_url, data=body, headers={"Content-Type": "application/json"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
         try:
             with opener.open(req, timeout=self.opa_timeout_s) as resp:
-                result = json.loads(resp.read().decode()).get("result")
+                raw = resp.read(MAX_OPA_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_OPA_RESPONSE_BYTES:
+                    return Verdict(Decision.DENY, "OPA response exceeds size limit; fail-closed")
+                payload = loads_strict(raw.decode("utf-8"), max_depth=16)
         except Exception as exc:
             return Verdict(Decision.DENY, f"OPA unreachable or invalid ({type(exc).__name__}); fail-closed")
+        if not isinstance(payload, dict):
+            return Verdict(Decision.DENY, "OPA response is not a JSON object; fail-closed")
+        result = payload.get("result")
         if isinstance(result, dict):
             result = result.get("decision")
+        if not isinstance(result, str):
+            return Verdict(Decision.DENY, f"OPA answered {result!r}; fail-closed")
         try:
             return Verdict(Decision(result), "OPA")
         except ValueError:

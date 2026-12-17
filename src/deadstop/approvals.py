@@ -25,6 +25,14 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterator
 
+from deadstop._fs import (
+    O_NOFOLLOW,
+    ensure_private_dir,
+    loads_strict,
+    open_private_file,
+    read_private_bytes,
+    write_private_atomic,
+)
 from deadstop.journal import canonical
 
 DEFAULT_TTL_S = 600
@@ -57,13 +65,18 @@ class Approvals:
 
     # -- storage helpers
     def _ensure(self) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.pending_dir.mkdir(exist_ok=True, mode=0o700)
+        ensure_private_dir(self.dir, error_cls=ApprovalError)
+        ensure_private_dir(self.pending_dir, error_cls=ApprovalError)
 
     @contextlib.contextmanager
     def _lock(self) -> Iterator[None]:
         self._ensure()
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = open_private_file(
+            self.lock_path,
+            os.O_RDWR | os.O_CREAT,
+            0o600,
+            error_cls=ApprovalError,
+        )
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -72,31 +85,53 @@ class Approvals:
             os.close(fd)
 
     def _write_private(self, path: pathlib.Path, data: bytes) -> None:
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        write_private_atomic(path, data, error_cls=ApprovalError)
 
     def _key(self) -> bytes:
         try:
-            key = self.key_path.read_bytes()
+            key = read_private_bytes(self.key_path, strict_0600=True, error_cls=ApprovalError)
         except FileNotFoundError:
+            ensure_private_dir(self.dir, error_cls=ApprovalError)
             key = secrets.token_bytes(32)
-            self._write_private(self.key_path, key)
+            try:
+                fd = os.open(
+                    self.key_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW,
+                    0o600,
+                )
+            except FileExistsError:
+                key = read_private_bytes(self.key_path, strict_0600=True, error_cls=ApprovalError)
+            except OSError as exc:
+                raise ApprovalError(f"cannot create approval key: {exc}") from exc
+            else:
+                try:
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(key)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                except Exception:
+                    try:
+                        os.unlink(self.key_path)
+                    except OSError:
+                        pass
+                    raise
         if len(key) != 32:
             raise ApprovalError("approval key is not 32 bytes; refusing to use it")
         return key
 
     def _grants(self) -> dict:
         try:
-            return json.loads(self.grants_path.read_text(encoding="utf-8"))
+            raw = read_private_bytes(self.grants_path, error_cls=ApprovalError)
+            data = loads_strict(raw.decode("utf-8"))
         except FileNotFoundError:
             return {}
-        except ValueError as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             raise ApprovalError("grants file is corrupt; refusing") from exc
+        if not isinstance(data, dict):
+            raise ApprovalError("grants file is corrupt; refusing")
+        return data
 
     def _mac(self, digest: str, nonce: str, expires: float) -> str:
         msg = f"{digest}|{nonce}|{expires:.3f}".encode()
@@ -150,14 +185,22 @@ class Approvals:
     def pending(self, now: float | None = None) -> list[Pending]:
         """Held calls younger than DEFAULT_TTL_S. Older ones are deleted, arguments and all: a held
         call's argument values stay on disk only until it is approved, dropped or expires."""
+        if self.pending_dir.is_symlink():
+            raise ApprovalError(f"refusing symlinked pending directory {self.pending_dir}")
         if not self.pending_dir.exists():
             return []
         now = time.time() if now is None else now
         out = []
         for f in sorted(self.pending_dir.glob("*.json")):
             try:
-                p = Pending(**json.loads(f.read_text(encoding="utf-8")))
-            except (ValueError, TypeError):
+                raw = read_private_bytes(f, error_cls=ApprovalError)
+                payload = loads_strict(raw.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    continue
+                p = Pending(**payload)
+            except FileNotFoundError:
+                continue
+            except (UnicodeDecodeError, ValueError, TypeError):
                 continue
             if now - p.created > DEFAULT_TTL_S:
                 f.unlink(missing_ok=True)
@@ -165,13 +208,20 @@ class Approvals:
             out.append(p)
         return sorted(out, key=lambda p: p.created)
 
+    @staticmethod
+    def _validate_request_id(request_id: str) -> None:
+        if not isinstance(request_id, str) or not request_id or not all(c in "0123456789abcdef" for c in request_id):
+            raise ApprovalError(f"invalid request id {request_id!r}")
+
     def get(self, request_id: str) -> Pending:
+        self._validate_request_id(request_id)
         for p in self.pending():
             if p.request_id == request_id:
                 return p
         raise ApprovalError(f"no pending request {request_id!r}")
 
     def deny(self, request_id: str) -> Pending:
+        self._validate_request_id(request_id)
         with self._lock():
             p = self.get(request_id)
             (self.pending_dir / f"{request_id}.json").unlink(missing_ok=True)
@@ -179,6 +229,7 @@ class Approvals:
 
     # -- grants
     def grant(self, request_id: str, ttl_s: float = DEFAULT_TTL_S, now: float | None = None) -> dict:
+        self._validate_request_id(request_id)
         now = time.time() if now is None else now
         with self._lock():
             p = self.get(request_id)

@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional, TypeVar
 
+from deadstop._fs import ensure_private_dir, loads_strict, open_private_file
+
 ZERO = "0" * 64
 FIELDS = frozenset({"seq", "ts", "actor", "event", "details", "prev", "hash"})
 T = TypeVar("T")
@@ -48,7 +50,13 @@ class Verification:
 
 
 def canonical(obj: Any) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(
+        obj,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def record_hash(record: dict) -> str:
@@ -66,7 +74,7 @@ def verify_lines(lines: list[str]) -> Verification:
         if not line.endswith("\n"):
             return Verification(False, i, f"record {n} is not newline-terminated (torn write?)", prev)
         try:
-            rec = json.loads(line)
+            rec = loads_strict(line)
         except ValueError:
             return Verification(False, i, f"record {n} is not valid JSON", prev)
         if not isinstance(rec, dict) or set(rec) != FIELDS:
@@ -90,8 +98,37 @@ class Journal:
 
     @contextlib.contextmanager
     def _lock(self, exclusive: bool = True) -> Iterator[None]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        if exclusive:
+            ensure_private_dir(self.path.parent, error_cls=JournalError)
+            fd = open_private_file(
+                self.lock_path,
+                os.O_RDWR | os.O_CREAT,
+                0o600,
+                error_cls=JournalError,
+            )
+        else:
+            if self.lock_path.is_symlink():
+                raise JournalError(f"refusing symlinked lock file {self.lock_path}")
+            if self.lock_path.exists():
+                flags = os.O_RDWR if os.access(self.lock_path, os.W_OK) else os.O_RDONLY
+                fd = open_private_file(
+                    self.lock_path,
+                    flags,
+                    0o600,
+                    check_writable=False,
+                    error_cls=JournalError,
+                )
+            elif self.path.parent.exists() and os.access(self.path.parent, os.W_OK | os.X_OK):
+                fd = open_private_file(
+                    self.lock_path,
+                    os.O_RDWR | os.O_CREAT,
+                    0o600,
+                    check_writable=False,
+                    error_cls=JournalError,
+                )
+            else:
+                yield
+                return
         try:
             fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
             yield
@@ -99,24 +136,32 @@ class Journal:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def _read_lines(self) -> list[str]:
+    def _read_lines(self, *, check_writable: bool = False) -> list[str]:
         try:
-            with self.path.open("r", encoding="utf-8", newline="") as fh:
-                return fh.readlines()
+            fd = open_private_file(
+                self.path,
+                os.O_RDONLY,
+                strict_0600=False,
+                check_writable=check_writable,
+                error_cls=JournalError,
+            )
         except FileNotFoundError:
             return []
-        except OSError as exc:
+        try:
+            with os.fdopen(fd, "r", encoding="utf-8", newline="") as fh:
+                return fh.readlines()
+        except (OSError, UnicodeDecodeError) as exc:
             raise JournalError(f"cannot read journal: {exc}") from exc
 
     def verify(self) -> Verification:
         with self._lock(exclusive=False):
-            return verify_lines(self._read_lines())
+            return verify_lines(self._read_lines(check_writable=False))
 
     def append(self, actor: str, event: str, details: Optional[dict] = None) -> dict:
         """Append one record and return it. Raises JournalError (and writes nothing) if the chain
         is already broken or the write cannot be made durable."""
         with self._lock(exclusive=True):
-            lines = self._read_lines()
+            lines = self._read_lines(check_writable=True)
             state = verify_lines(lines)
             if not state.ok:
                 raise JournalError(f"refusing to append to a broken journal: {state.reason}")
@@ -125,13 +170,27 @@ class Journal:
             rec["hash"] = record_hash(rec)
             data = canonical(rec) + b"\n"
             try:
-                fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                fd = open_private_file(
+                    self.path,
+                    os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                    0o600,
+                    error_cls=JournalError,
+                )
                 try:
-                    if os.write(fd, data) != len(data):
+                    start_size = os.fstat(fd).st_size
+                    written = os.write(fd, data)
+                    if written != len(data):
+                        try:
+                            os.ftruncate(fd, start_size)
+                            os.fsync(fd)
+                        except OSError:
+                            pass
                         raise JournalError("short write to journal")
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+            except JournalError:
+                raise
             except OSError as exc:
                 raise JournalError(f"cannot write journal: {exc}") from exc
             return rec
