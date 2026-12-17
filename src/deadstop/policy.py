@@ -31,7 +31,7 @@ A policy is a TOML file:
     [[rule]]
     tool = "Glob"
     globs = { pattern = "*" }      # the argument is a glob pattern: confined to relative paths
-    decision = "allow"             # (rejects /, ~, .. even behind {...} braces or [...] classes)
+    decision = "allow"             # (rejects /, ~, $, .., backslashes, leading whitespace, even in braces/classes)
 
     [opa]                       # optional: ask a local OPA instead of the rules above
     url = "http://127.0.0.1:8181/v1/data/deadstop/decision"
@@ -62,8 +62,9 @@ import fnmatch
 import ipaddress
 import json
 import os
-import re
 import posixpath
+import re
+import string
 import tomllib
 import urllib.parse
 import urllib.request
@@ -110,18 +111,30 @@ def _confined(value: str, workspace: str) -> Optional[str]:
 
 _MAX_BRACE_EXPANSIONS = 256
 _EXTGLOB = re.compile(r"[?*+@!]\(")
+_UNSAFE_LEADING = "/~$ \t\n\r\x0b\x0c"
 
-
-_POSIX_CLASSES_WITHOUT_PUNCT = frozenset({"alpha", "digit", "alnum", "upper", "lower", "xdigit", "space", "blank", "cntrl"})
-_POSIX_CLASSES_WITH_PUNCT = frozenset({"punct", "graph", "print"})
+_POSIX_CLASSES: dict[str, str] = {
+    "alpha": string.ascii_letters,
+    "digit": string.digits,
+    "alnum": string.ascii_letters + string.digits,
+    "upper": string.ascii_uppercase,
+    "lower": string.ascii_lowercase,
+    "xdigit": string.hexdigits,
+    "blank": " \t",
+    "space": " \t\n\r\x0b\x0c",
+    "cntrl": "".join(chr(c) for c in range(32)) + chr(127),
+    "punct": string.punctuation,
+    "graph": "".join(chr(c) for c in range(33, 127)),
+    "print": "".join(chr(c) for c in range(32, 127)),
+}
 
 
 def _char_class_matches(spec: str, targets: str) -> Optional[bool]:
     """Return whether character class ``spec`` (inside [...]) can match any char in ``targets``, or None if invalid.
 
-    POSIX items are understood: ``[:alpha:]`` and other letter/digit/space classes match none of
-    ``/ ~ .``; ``[:punct:]``, ``[:graph:]``, ``[:print:]``, ``[=x=]`` and ``[.x.]`` are assumed to
-    match every target. An unknown class name makes the whole class invalid.
+    Standard ASCII POSIX classes (``[:alpha:]``, ``[:punct:]``, etc.) are checked against ``targets``.
+    Equivalence classes (``[=x=]``), collating elements (``[.x.]``), and unknown class names fail
+    closed (return None, even when negated).
     """
     if not spec:
         return None
@@ -134,15 +147,14 @@ def _char_class_matches(spec: str, targets: str) -> Optional[bool]:
     while i < len(body):
         if body[i] == "[" and i + 1 < len(body) and body[i + 1] in ":=.":
             close = body.find(body[i + 1] + "]", i + 2)
-            if close < 0:
+            if close < 0 or body[i + 1] != ":":
                 return None
-            name = body[i + 2:close]
-            if body[i + 1] == ":" and name in _POSIX_CLASSES_WITHOUT_PUNCT:
-                pass
-            elif body[i + 1] == ":" and name not in _POSIX_CLASSES_WITH_PUNCT:
+            chars = _POSIX_CLASSES.get(body[i + 2:close])
+            if chars is None:
                 return None
-            else:
-                matched.update(targets)
+            for t in targets:
+                if t in chars:
+                    matched.add(t)
             i = close + 2
         elif i + 2 < len(body) and body[i + 1] == "-":
             lo, hi = ord(body[i]), ord(body[i + 2])
@@ -162,18 +174,19 @@ def _char_class_matches(spec: str, targets: str) -> Optional[bool]:
 
 
 def _expand_brace_range(expr: str, limit: int) -> Optional[list[str]]:
-    """Expand a simple alphanumeric ``a..b`` brace range, or return None if unsafe/invalid."""
+    """Expand a simple ASCII alphanumeric ``a..b`` brace range, or return None if unsafe/invalid."""
     parts = expr.split("..")
     if len(parts) != 2 or not parts[0] or not parts[1]:
         return None
     start, end = parts
-    if start.isdigit() and end.isdigit():
+    if start.isascii() and end.isascii() and start.isdigit() and end.isdigit():
         a, b = int(start), int(end)
         step = 1 if a <= b else -1
         if abs(b - a) + 1 > limit:
             return None
         return [str(n) for n in range(a, b + step, step)]
-    if len(start) == 1 and len(end) == 1 and start.isalpha() and end.isalpha() and start.islower() == end.islower():
+    if (len(start) == 1 and len(end) == 1 and start.isascii() and end.isascii()
+            and start.isalpha() and end.isalpha() and start.islower() == end.islower()):
         a, b = ord(start), ord(end)
         step = 1 if a <= b else -1
         if abs(b - a) + 1 > limit:
@@ -274,14 +287,22 @@ def _atom_can_be(atom: tuple[str, str], targets: str) -> bool:
 
 
 def _is_safe_relative_glob(expanded: str) -> bool:
-    """True only if a brace-free glob cannot match an absolute, home-relative, or ``..``-traversing path."""
-    if not expanded or "\x00" in expanded:
+    """True only if a brace-free glob cannot match an absolute, home/env-relative, or ``..``-traversing path."""
+    if not expanded or any(ord(c) < 32 or ord(c) == 127 for c in expanded):
+        return False
+    if expanded[0].isspace() or expanded[0] == "\ufeff":
         return False
     segments = _split_glob_segments(expanded)
     if segments is None or not segments[0]:
         return False
+    for seg in segments:
+        for kind, val in seg:
+            if kind == "cls" and _char_class_matches(val, "") is None:
+                return False
     first = segments[0][0]
-    if _atom_can_be(first, "/~"):
+    if _atom_can_be(first, _UNSAFE_LEADING):
+        return False
+    if len(segments) >= 2 and len(segments[0]) == 2 and _atom_can_be(segments[0][1], ":"):
         return False
     for seg in segments:
         if len(seg) == 2 and _atom_can_be(seg[0], ".") and _atom_can_be(seg[1], "."):
@@ -291,12 +312,11 @@ def _is_safe_relative_glob(expanded: str) -> bool:
 
 def _confined_glob_variants(value: str) -> Optional[list[str]]:
     """Expand braces in ``value`` and return variants if all are safe relative globs; else None."""
-    if not value or "\x00" in value:
+    if not value or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
         return None
     if _EXTGLOB.search(value):  # @(a|b) and friends are not modelled here: refuse them
         return None
-    normalized = value.replace("\\", "/")
-    variants = _expand_braces(normalized)
+    variants = _expand_braces(value)
     if variants is None:
         return None
     if not all(_is_safe_relative_glob(v) for v in variants):
