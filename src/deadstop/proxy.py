@@ -32,16 +32,33 @@ class _LineTooLongError(Exception):
     pass
 
 
-def _read_bounded_line(stream: IO[bytes], max_bytes: int) -> bytes | None:
+class _StreamAbuseError(_LineTooLongError):
+    pass
+
+
+def _read_bounded_line(
+    stream: IO[bytes],
+    max_bytes: int,
+    max_drain_bytes: int | None = None,
+) -> bytes | None:
     chunk = stream.readline(max_bytes + 1)
     if chunk == b"":
         return None
     if len(chunk) > max_bytes:
         if not chunk.endswith(b"\n"):
+            drain_limit = max(max_bytes * 4, 4 * 1024 * 1024) if max_drain_bytes is None else max_drain_bytes
+            drained = len(chunk)
             while True:
                 extra = stream.readline(65536)
-                if not extra or extra.endswith(b"\n"):
+                if not extra:
                     break
+                drained += len(extra)
+                if extra.endswith(b"\n"):
+                    break
+                if drained >= drain_limit:
+                    raise _StreamAbuseError(
+                        f"JSON-RPC stream exceeded {drain_limit} bytes without newline"
+                    )
         raise _LineTooLongError(f"JSON-RPC message exceeds {max_bytes} bytes")
     return chunk
 
@@ -77,6 +94,7 @@ class Proxy:
         max_message_bytes: int = MAX_MESSAGE_BYTES,
         max_json_depth: int = MAX_JSON_DEPTH,
         max_inflight: int = MAX_INFLIGHT,
+        max_drain_bytes: int | None = None,
         shutdown_timeout_s: float = SHUTDOWN_TIMEOUT_S,
     ):
         self.gate = gate
@@ -86,6 +104,7 @@ class Proxy:
         self.max_message_bytes = max_message_bytes
         self.max_json_depth = max_json_depth
         self.max_inflight = max_inflight
+        self.max_drain_bytes = max_drain_bytes
         self.shutdown_timeout_s = shutdown_timeout_s
         self._out_lock = threading.Lock()
         self._inflight: dict[str, tuple[str, str]] = {}  # json(id) -> (tool, intent_hash)
@@ -128,6 +147,14 @@ class Proxy:
                 if "id" in msg:
                     self._to_agent(_error(msg["id"], -32601, "Deadstop refused an unknown method (not forwarded)"))
                 return
+            if "id" in msg:
+                pt_id = msg["id"]
+                if isinstance(pt_id, (str, int)) and not isinstance(pt_id, bool):
+                    pt_key = json.dumps(pt_id)
+                    with self._inflight_lock:
+                        if pt_key in self._inflight:
+                            self._to_agent(_error(pt_id, -32600, "Deadstop refused duplicate outstanding request id"))
+                            return
         inflight_key: Optional[str] = None
         inflight_tool: Optional[str] = None
         inflight_intent: Optional[str] = None
@@ -192,17 +219,26 @@ class Proxy:
         try:
             while True:
                 try:
-                    line = _read_bounded_line(server_out, self.max_message_bytes)
+                    line = _read_bounded_line(server_out, self.max_message_bytes, self.max_drain_bytes)
+                except _StreamAbuseError as exc:
+                    print(f"deadstop: closed server stream after unbounded frame: {exc}", file=sys.stderr)
+                    break
                 except _LineTooLongError as exc:
                     print(f"deadstop: dropped oversized server frame: {exc}", file=sys.stderr)
                     continue
                 if line is None:
                     break
+                if not line.strip():
+                    continue
                 try:
                     msg = loads_strict(line, max_depth=self.max_json_depth)
-                except ValueError:
-                    msg = None
-                if isinstance(msg, dict) and "id" in msg and ("result" in msg or "error" in msg):
+                except ValueError as exc:
+                    print(f"deadstop: dropped invalid server frame ({exc})", file=sys.stderr)
+                    continue
+                if not isinstance(msg, dict):
+                    print("deadstop: dropped invalid server frame (expected JSON object)", file=sys.stderr)
+                    continue
+                if "id" in msg and ("result" in msg or "error" in msg):
                     msg_id = msg["id"]
                     if isinstance(msg_id, (str, int)) and not isinstance(msg_id, bool):
                         with self._inflight_lock:
@@ -240,7 +276,10 @@ class Proxy:
         try:
             while True:
                 try:
-                    line = _read_bounded_line(self.agent_in, self.max_message_bytes)
+                    line = _read_bounded_line(self.agent_in, self.max_message_bytes, self.max_drain_bytes)
+                except _StreamAbuseError:
+                    self._to_agent(_error(None, -32600, "Deadstop closed connection after unbounded JSON-RPC frame"))
+                    break
                 except _LineTooLongError:
                     self._to_agent(_error(None, -32600, "Deadstop refused oversized JSON-RPC message"))
                     continue

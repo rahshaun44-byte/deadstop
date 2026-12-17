@@ -169,7 +169,16 @@ class CheckpointStore:
             error_cls=CheckpointError,
         )
         try:
-            os.write(fd, canonical(cp) + b"\n")
+            data = canonical(cp) + b"\n"
+            start_size = os.fstat(fd).st_size
+            written = os.write(fd, data)
+            if written != len(data):
+                try:
+                    os.ftruncate(fd, start_size)
+                    os.fsync(fd)
+                except OSError:
+                    pass
+                raise CheckpointError("short write to checkpoint store")
             os.fsync(fd)
         finally:
             os.close(fd)

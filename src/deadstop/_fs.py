@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pathlib
@@ -10,6 +11,7 @@ import stat
 from typing import Any, NoReturn
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
 def reject_json_constant(token: str) -> NoReturn:
@@ -46,11 +48,14 @@ def _check_depth(obj: Any, max_depth: int) -> None:
 
 
 def loads_strict(raw: str | bytes, *, max_depth: int | None = None) -> Any:
-    obj = json.loads(
-        raw,
-        object_pairs_hook=no_duplicate_keys,
-        parse_constant=reject_json_constant,
-    )
+    try:
+        obj = json.loads(
+            raw,
+            object_pairs_hook=no_duplicate_keys,
+            parse_constant=reject_json_constant,
+        )
+    except RecursionError as exc:
+        raise ValueError("JSON nesting exceeds parser recursion limit") from exc
     if max_depth is not None:
         _check_depth(obj, max_depth)
     return obj
@@ -68,21 +73,39 @@ def _verify_dir_stat(path: pathlib.Path, st: os.stat_result, error_cls: type[Exc
 
 
 def ensure_private_dir(path: pathlib.Path, *, error_cls: type[Exception] = OSError) -> None:
+    fd: int | None = None
     try:
         try:
-            st = os.lstat(path)
+            fd = os.open(path, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         except FileNotFoundError:
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
-            st = os.lstat(path)
+            fd = os.open(path, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise error_cls(f"refusing symlinked directory {path}") from exc
+            if exc.errno == errno.ENOTDIR:
+                raise error_cls(f"expected directory at {path}") from exc
+            raise
+        st = os.fstat(fd)
         _verify_dir_stat(path, st, error_cls)
         if st.st_mode & 0o077:
-            os.chmod(path, 0o700)
-            st = os.lstat(path)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o700)
+            else:
+                os.chmod(path, 0o700)
+            st = os.fstat(fd)
             _verify_dir_stat(path, st, error_cls)
     except error_cls:
         raise
     except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise error_cls(f"refusing symlinked directory {path}") from exc
+        if exc.errno == errno.ENOTDIR:
+            raise error_cls(f"expected directory at {path}") from exc
         raise error_cls(f"cannot secure directory {path}: {exc}") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def open_private_file(
@@ -92,6 +115,7 @@ def open_private_file(
     *,
     strict_0600: bool = False,
     check_writable: bool = True,
+    reject_hardlinks: bool = True,
     error_cls: type[Exception] = OSError,
 ) -> int:
     try:
@@ -107,6 +131,8 @@ def open_private_file(
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise error_cls(f"refusing non-regular file {path}")
+        if reject_hardlinks and st.st_nlink > 1:
+            raise error_cls(f"refusing hardlinked file {path} (st_nlink={st.st_nlink})")
         if (strict_0600 or check_writable) and hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             raise error_cls(f"file {path} is not owned by current user")
         if strict_0600 and (st.st_mode & 0o077):
@@ -164,6 +190,8 @@ def write_private_atomic(
                 raise error_cls(f"refusing symlinked target {path}")
             if not stat.S_ISREG(st.st_mode):
                 raise error_cls(f"refusing non-regular target {path}")
+            if st.st_nlink > 1:
+                raise error_cls(f"refusing hardlinked target {path} (st_nlink={st.st_nlink})")
             if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
                 raise error_cls(f"target {path} is not owned by current user")
 
@@ -177,6 +205,14 @@ def write_private_atomic(
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(tmp, path)
+            try:
+                dir_fd = os.open(path.parent, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
         except Exception:
             try:
                 os.unlink(tmp)

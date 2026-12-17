@@ -10,6 +10,7 @@ Catches the silent misconfigurations that leave enforcement inactive:
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import shlex
@@ -17,6 +18,7 @@ import shutil
 from dataclasses import dataclass
 from typing import Optional
 
+from deadstop._fs import loads_strict
 from deadstop.gate import default_home
 from deadstop.journal import Journal
 from deadstop.policy import Decision, Policy, PolicyError
@@ -137,7 +139,7 @@ def _check_claude_settings(settings_path: pathlib.Path, explicit: bool) -> list[
             return [Check("FAIL", "claude-hook", f"settings file not found: {settings_path}")]
         return [Check("SKIP", "claude-hook", f"{settings_path} not present (MCP-only or not configured)")]
     try:
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        data = loads_strict(settings_path.read_text(encoding="utf-8"), max_depth=32)
         if not isinstance(data, dict):
             raise ValueError("top-level JSON is not an object")
     except (OSError, ValueError) as exc:
@@ -185,7 +187,12 @@ def _check_claude_settings(settings_path: pathlib.Path, explicit: bool) -> list[
 
         if "timeout" in h:
             timeout_val = h["timeout"]
-            if isinstance(timeout_val, bool) or not isinstance(timeout_val, (int, float)) or timeout_val <= 0:
+            if (
+                isinstance(timeout_val, bool)
+                or not isinstance(timeout_val, (int, float))
+                or not math.isfinite(timeout_val)
+                or timeout_val <= 0
+            ):
                 out.append(Check(
                     "WARN",
                     "claude-hook-timeout",

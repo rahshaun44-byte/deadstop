@@ -22,8 +22,6 @@ The policy defaults to $DEADSTOP_HOME/policy.toml. With no policy file, everythi
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import os
 import sys
@@ -31,6 +29,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
+from deadstop._fs import loads_strict
 from deadstop.approvals import ApprovalError, DEFAULT_TTL_S
 from deadstop.checkpoint import (CheckpointError, CheckpointStore, generate_key, load_key,
                                    make_checkpoint, verify_against)
@@ -46,10 +45,6 @@ def _policy(path) -> Policy:
     except FileNotFoundError:
         print(f"deadstop: no policy at {path}; denying everything", file=sys.stderr)
         return Policy()
-
-
-def _empty():
-    return contextlib.nullcontext(io.StringIO(""))
 
 
 def _format_log_record(rec: dict) -> str:
@@ -182,7 +177,10 @@ def main(argv: list[str] | None = None) -> int:
 
         gate = Gate(_policy(args.policy) if args.cmd == "check" else Policy())
         if args.cmd == "check":
-            v = gate.policy.decide(args.tool, json.loads(args.args))
+            parsed_args = loads_strict(args.args, max_depth=64)
+            if not isinstance(parsed_args, dict):
+                raise PolicyError("--args must be a JSON object")
+            v = gate.policy.decide(args.tool, parsed_args)
             print(f"{v.decision.value}: {v.reason}")
             return 0 if v.decision.value == "allow" else 1
         store = CheckpointStore(gate.home / "checkpoints.jsonl")
@@ -207,11 +205,15 @@ def main(argv: list[str] | None = None) -> int:
                       "is only as good as the key you pinned", file=sys.stderr)
                 return 2
             if args.public_key:
-                cps = [json.load(open(r, encoding="utf-8")) for r in args.receipt]
+                cps = []
+                for r in args.receipt:
+                    with open(r, "r", encoding="utf-8") as fh:
+                        cps.append(loads_strict(fh.read(), max_depth=32))
                 if not args.journal:
                     cps = store.all() + cps
-                with open(journal.path, encoding="utf-8", newline="") if journal.path.exists() else _empty() as fh:
-                    v = verify_against(fh.readlines(), cps, args.public_key)
+                with journal._lock(exclusive=False):
+                    lines = journal._read_lines(check_writable=False)
+                v = verify_against(lines, cps, args.public_key)
             else:
                 v = journal.verify()
                 if v.ok and store.all():
@@ -256,21 +258,22 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "log":
             journal = Journal(args.journal) if args.journal else gate.journal
-            if not journal.path.exists():
+            with journal._lock(exclusive=False):
+                lines = journal._read_lines(check_writable=False)
+            if not lines:
                 print("no journal entries")
                 return 0
             records = []
-            with open(journal.path, encoding="utf-8") as fh:
-                for line_no, raw in enumerate(fh, start=1):
-                    if not raw.strip():
-                        continue
-                    try:
-                        rec = json.loads(raw)
-                    except ValueError as exc:
-                        raise JournalError(f"record {line_no} is not valid JSON") from exc
-                    if not isinstance(rec, dict):
-                        raise JournalError(f"record {line_no} is not a JSON object")
-                    records.append(rec)
+            for line_no, raw in enumerate(lines, start=1):
+                if not raw.strip():
+                    continue
+                try:
+                    rec = loads_strict(raw)
+                except ValueError as exc:
+                    raise JournalError(f"record {line_no} is not valid JSON") from exc
+                if not isinstance(rec, dict):
+                    raise JournalError(f"record {line_no} is not a JSON object")
+                records.append(rec)
             if args.event:
                 want = args.event.strip().upper()
                 records = [r for r in records if str(r.get("event", "")).upper() == want]

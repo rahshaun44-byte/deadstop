@@ -78,6 +78,11 @@ from deadstop._fs import loads_strict
 MAX_OPA_RESPONSE_BYTES = 64 * 1024
 MIN_OPA_TIMEOUT_S = 0.05
 MAX_OPA_TIMEOUT_S = 30.0
+MAX_POLICY_BYTES = 1024 * 1024
+
+_TOP_LEVEL_KEYS = frozenset({"default", "workspace", "rule", "opa"})
+_RULE_KEYS = frozenset({"tool", "decision", "args", "paths", "globs"})
+_OPA_KEYS = frozenset({"url", "timeout_s"})
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -426,10 +431,21 @@ class Policy:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise PolicyError(f"policy is not valid TOML: {exc}") from exc
+        unknown_top = sorted(set(data) - _TOP_LEVEL_KEYS)
+        if unknown_top:
+            raise PolicyError(f"unknown top-level policy key(s): {', '.join(unknown_top)}")
         if data.get("default", "deny") != "deny":
             raise PolicyError('default must be "deny"')
+        raw_rules = data.get("rule", [])
+        if not isinstance(raw_rules, list):
+            raise PolicyError("rule must be a list of [[rule]] tables")
         rules = []
-        for i, raw in enumerate(data.get("rule", [])):
+        for i, raw in enumerate(raw_rules):
+            if not isinstance(raw, dict):
+                raise PolicyError(f"rule {i + 1}: must be a table")
+            unknown_rule = sorted(set(raw) - _RULE_KEYS)
+            if unknown_rule:
+                raise PolicyError(f"rule {i + 1}: unknown key(s): {', '.join(unknown_rule)}")
             try:
                 decision = Decision(raw["decision"])
                 tool = raw["tool"]
@@ -458,6 +474,9 @@ class Policy:
         opa = data.get("opa", {})
         if not isinstance(opa, dict):
             raise PolicyError("[opa] must be a table")
+        unknown_opa = sorted(set(opa) - _OPA_KEYS)
+        if unknown_opa:
+            raise PolicyError(f"[opa]: unknown key(s): {', '.join(unknown_opa)}")
         url = _loopback_only(opa["url"]) if "url" in opa else None
         raw_timeout = opa.get("timeout_s", 2.0)
         if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
@@ -472,7 +491,10 @@ class Policy:
     @classmethod
     def load(cls, path) -> "Policy":
         with open(path, "r", encoding="utf-8") as fh:
-            return cls.from_toml(fh.read())
+            text = fh.read(MAX_POLICY_BYTES + 1)
+        if len(text.encode("utf-8")) > MAX_POLICY_BYTES:
+            raise PolicyError(f"policy exceeds maximum size of {MAX_POLICY_BYTES} bytes")
+        return cls.from_toml(text)
 
     def decide(self, tool: str, arguments: Optional[dict] = None, actor: str = "agent") -> Verdict:
         arguments = arguments if isinstance(arguments, dict) else {}
