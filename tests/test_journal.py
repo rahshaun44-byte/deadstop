@@ -103,7 +103,7 @@ def test_chain_alone_does_not_detect_full_rewrite(j):
     """The hash chain by itself cannot catch an attacker who recomputes every hash. Signed
     checkpoints catch it: see test_checkpoint.py::test_full_rewrite_detected_against_checkpoint."""
     _fill(j, 3)
-    from deadstop.journal import ZERO, record_hash, canonical
+    from deadstop.journal import ZERO, canonical, record_hash
     forged, prev = [], ZERO
     for i in range(3):
         rec = {"seq": i, "ts": 0.0, "actor": "attacker", "event": "TEST", "details": {"i": i}, "prev": prev}

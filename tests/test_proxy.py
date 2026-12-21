@@ -6,8 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from deadstop.gate import Gate
 from deadstop.policy import Policy
 from deadstop.proxy import Proxy

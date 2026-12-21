@@ -22,11 +22,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 from typing import Callable
 
-from deadstop._fs import ensure_private_dir, loads_strict, read_private_bytes, write_private_atomic
+from deadstop._fs import (
+    ensure_private_dir,
+    loads_strict,
+    read_private_bytes,
+    write_private_atomic,
+)
 from deadstop.gate import Gate
 from deadstop.journal import JournalError
 

@@ -3,8 +3,8 @@
 Glob is sent without `path`, and the example required one, so Glob could not be used. ToolSearch
 was not named, so deferred tools could not load. TodoWrite no longer exists. All failed safe.
 """
-from pathlib import Path
 import json
+from pathlib import Path
 
 import pytest
 

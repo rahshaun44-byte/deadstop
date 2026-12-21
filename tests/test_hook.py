@@ -149,6 +149,7 @@ def test_bad_policy_blocks(tmp_path):
 
 def test_example_claude_code_policy(tmp_path):
     from pathlib import Path
+
     from deadstop.policy import Decision
     src = Path(__file__).resolve().parents[1] / "examples" / "claude-code" / "policy.toml"
     ws = tmp_path / "proj"
@@ -168,6 +169,7 @@ def test_example_claude_code_policy(tmp_path):
 def test_example_claude_code_policy_keeps_env_files_out(tmp_path):
     """The example policy must not let Claude read, edit or grep secret files, even via a symlink."""
     from pathlib import Path
+
     from deadstop.policy import Decision
     src = Path(__file__).resolve().parents[1] / "examples" / "claude-code" / "policy.toml"
     ws = tmp_path / "proj"

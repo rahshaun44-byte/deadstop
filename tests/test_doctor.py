@@ -120,10 +120,10 @@ def test_doctor_cli_exit_codes(tmp_path, monkeypatch, capsys):
 
 def test_usage_text_documents_policy_as_a_global_option(tmp_path):
     """Every usage line that mentions --policy must use a form the parser accepts."""
-    import os
     import re
     import subprocess
     import sys
+
     from deadstop import cli
 
     policy = tmp_path / "policy.toml"
@@ -147,6 +147,7 @@ def test_usage_text_documents_policy_as_a_global_option(tmp_path):
 def test_help_shows_the_full_usage_list():
     import subprocess
     import sys
+
     from deadstop import cli
 
     r = subprocess.run([sys.executable, "-m", "deadstop.cli", "--help"], capture_output=True, text=True)

@@ -29,14 +29,16 @@ Threat model (what a passing verification means, and what it does not):
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import pathlib
 import time
 from typing import Iterable, Optional
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from deadstop._fs import (
@@ -46,7 +48,14 @@ from deadstop._fs import (
     open_private_file,
     read_private_bytes,
 )
-from deadstop.journal import ZERO, Journal, JournalError, Verification, canonical, verify_lines
+from deadstop.journal import (
+    ZERO,
+    Journal,
+    JournalError,
+    Verification,
+    canonical,
+    verify_lines,
+)
 
 FORMAT = "deadstop-checkpoint/1"
 SIGNED_FIELDS = ("format", "records", "head", "ts", "journal", "key_id")

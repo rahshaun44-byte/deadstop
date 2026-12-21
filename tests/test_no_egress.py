@@ -3,7 +3,6 @@
 Dynamic: during a full proxy run (allow, deny, hold) plus an OPA-backed decision, any socket
 connect to a non-loopback address fails the test. Static: only policy.py may import networking."""
 import ipaddress
-import json
 import socket
 from pathlib import Path
 

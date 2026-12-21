@@ -6,8 +6,15 @@ import sys
 
 import pytest
 
-from deadstop.checkpoint import (CheckpointError, CheckpointStore, check_signature, generate_key,
-                                   load_key, make_checkpoint, verify_against)
+from deadstop.checkpoint import (
+    CheckpointError,
+    CheckpointStore,
+    check_signature,
+    generate_key,
+    load_key,
+    make_checkpoint,
+    verify_against,
+)
 from deadstop.journal import ZERO, Journal, canonical, record_hash
 
 

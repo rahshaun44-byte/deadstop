@@ -1,5 +1,6 @@
 """Official-SDK MCP server for the integration test."""
 from mcp.server import MCPServer
+
 app = MCPServer("demo")
 
 @app.tool()

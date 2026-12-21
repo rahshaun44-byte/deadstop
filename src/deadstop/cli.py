@@ -30,11 +30,17 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from deadstop._fs import loads_strict
-from deadstop.approvals import ApprovalError, DEFAULT_TTL_S
-from deadstop.checkpoint import (CheckpointError, CheckpointStore, generate_key, load_key,
-                                   make_checkpoint, verify_against)
-from deadstop.journal import Journal, JournalError
+from deadstop.approvals import DEFAULT_TTL_S, ApprovalError
+from deadstop.checkpoint import (
+    CheckpointError,
+    CheckpointStore,
+    generate_key,
+    load_key,
+    make_checkpoint,
+    verify_against,
+)
 from deadstop.gate import Gate, default_home
+from deadstop.journal import Journal, JournalError
 from deadstop.policy import Policy, PolicyError
 
 

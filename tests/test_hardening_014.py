@@ -7,7 +7,6 @@ import io
 import json
 import os
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -23,7 +22,7 @@ from deadstop.doctor import run_doctor
 from deadstop.gate import Gate
 from deadstop.hook import run as hook_run
 from deadstop.journal import Journal, JournalError, canonical, verify_lines
-from deadstop.policy import Decision, MAX_OPA_RESPONSE_BYTES, Policy, PolicyError
+from deadstop.policy import MAX_OPA_RESPONSE_BYTES, Decision, Policy, PolicyError
 from deadstop.proxy import Proxy
 
 FAKE_SERVER = str(Path(__file__).parent / "fixtures" / "fake_mcp_server.py")
