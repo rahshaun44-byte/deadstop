@@ -6,6 +6,8 @@
 
 [![Assay: stops denied calls · deadstop v0.1.4](https://img.shields.io/endpoint?url=https://assay.chalkbadger.com/badges/ASSAY-2026-0001.json)](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/)
 
+*Assay scope: `deadstop wrap` in front of an MCP server on `v0.1.4` (calls the policy denies or holds do not reach the wrapped server). The Claude Code hook (`deadstop hook`), hash-chained journal/checkpoints, and glob rules are outside this assay.*
+
 Deadstop (`v0.1.4` | Apache-2.0) is a local tool that sits between an AI agent and the tools it calls. It runs locally and sends nothing to a cloud service. It combines native **Claude Code hook enforcement** with a **stdio MCP proxy** (`deadstop wrap`) so tool calls are evaluated against a default-deny policy and written to a hash-chained journal *before* execution.
 
 > **Choose your path:**
