@@ -1,9 +1,10 @@
 """Path arguments: text globs must not be bypassed with `..`; `paths` rules resolve and confine."""
 import os
+import time
 
 import pytest
 
-from deadstop.policy import Decision, Policy, PolicyError
+from deadstop.policy import MAX_PATH_BYTES, Decision, Policy, PolicyError
 
 TRAVERSALS = ["notes/../../../.ssh/id_ed25519", "notes/../secret", "notes/..", "notes/a/../../x",
               "notes/x\x00.txt"]
@@ -114,3 +115,29 @@ def test_pattern_list_matches_any(ws):
 def test_invalid_pattern_lists_rejected(bad):
     with pytest.raises(PolicyError):
         Policy.from_toml(bad)
+
+
+def test_overlong_path_refused_fast(ws):
+    p = _paths_policy(ws)
+    p_many = "a/" * 500062 + "b"
+    p_flat = "notes/" + "a" * MAX_PATH_BYTES
+    t0 = time.perf_counter()
+    assert p.decide("read_file", {"path": p_many}).decision is Decision.DENY
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5
+    assert p.decide("read_file", {"path": p_flat}).decision is Decision.DENY
+
+
+def test_overlong_path_does_not_bypass_paths_deny_rule(ws):
+    p = Policy.from_toml(f'workspace = "{ws}"\n'
+                         '[[rule]]\ntool = "read_file"\npaths = { path = "secrets/*" }\ndecision = "deny"\n'
+                         '[[rule]]\ntool = "read_file"\ndecision = "allow"\n')
+    assert p.decide("read_file", {"path": "./" * 3000 + "secrets/k"}).decision is Decision.DENY
+
+
+def test_overlong_utf8_path_refused(ws):
+    p = _paths_policy(ws)
+    value = "notes/" + "é" * 2100
+    assert len(value) <= MAX_PATH_BYTES
+    assert len(value.encode("utf-8")) > MAX_PATH_BYTES
+    assert p.decide("read_file", {"path": value}).decision is Decision.DENY

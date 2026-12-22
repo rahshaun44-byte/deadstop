@@ -1,6 +1,6 @@
 # Deadstop — Guided Setup & Pilot Evaluation
 
-This directory covers commercial evaluation and guided setup for **Deadstop** (`v0.1.2`, Apache-2.0). Technical architecture and threat-model boundaries live in [README.md](../../README.md) and [THREAT_MODEL.md](../../THREAT_MODEL.md).
+This directory covers commercial evaluation and guided setup for **Deadstop** (`v0.1.4`, Apache-2.0). Technical architecture and threat-model boundaries live in [README.md](../../README.md) and [THREAT_MODEL.md](../../THREAT_MODEL.md).
 
 ---
 

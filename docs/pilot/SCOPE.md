@@ -7,7 +7,7 @@ This document defines what is **in scope** and **out of scope** for a guided Dea
 ## In Scope
 
 1. **Installation & Environment Check**
-   - Install `deadstop` (`v0.1.2`, Python 3.11+) in a clean virtual environment on agreed evaluation machines.
+   - Install `deadstop` (`v0.1.4`, Python 3.11+) in a clean virtual environment on agreed evaluation machines.
    - Run `deadstop doctor` and offline self-checks to verify policy parsing, journal write permissions, and fail-closed behavior.
 2. **Policy Authoring & Approval Configuration**
    - Configure a default-deny TOML policy tailored to your workspace paths (`paths` rules), argument rules (`args`), and sensitive-action approvals (`hold` rules with single-use TTL).

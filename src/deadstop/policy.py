@@ -79,6 +79,7 @@ MAX_OPA_RESPONSE_BYTES = 64 * 1024
 MIN_OPA_TIMEOUT_S = 0.05
 MAX_OPA_TIMEOUT_S = 30.0
 MAX_POLICY_BYTES = 1024 * 1024
+MAX_PATH_BYTES = 4096
 
 _TOP_LEVEL_KEYS = frozenset({"default", "workspace", "rule", "opa"})
 _RULE_KEYS = frozenset({"tool", "decision", "args", "paths", "globs"})
@@ -117,9 +118,13 @@ def _glob(value: str, pattern: str, fold: bool) -> bool:
     return fnmatch.fnmatchcase(value, pattern)
 
 
+def _path_too_long(value: str) -> bool:
+    return len(value) > MAX_PATH_BYTES or len(value.encode("utf-8")) > MAX_PATH_BYTES
+
+
 def _confined(value: str, workspace: str) -> Optional[str]:
     """Workspace-relative path of ``value`` after resolving it, or None if it escapes or is bad."""
-    if "\x00" in value or not value:
+    if not value or "\x00" in value or _path_too_long(value):
         return None
     real = os.path.realpath(os.path.join(workspace, value))
     if real != workspace and not real.startswith(workspace.rstrip("/") + "/"):
@@ -363,7 +368,13 @@ class Rule:
                 return False
         for name, patterns in self.paths.items():
             value = arguments.get(name)
-            rel = _confined(value, workspace) if isinstance(value, str) and workspace else None
+            if not isinstance(value, str) or not workspace:
+                return False
+            if _path_too_long(value):
+                if self.decision is Decision.DENY:
+                    continue
+                return False
+            rel = _confined(value, workspace)
             if rel is None or not any(_glob(rel, p, fold) for p in patterns):
                 return False
         for name, patterns in self.globs.items():

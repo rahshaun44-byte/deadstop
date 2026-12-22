@@ -1,7 +1,7 @@
 # Deadstop Commercial & Technical FAQ
 
 ### Is Deadstop open source?
-Yes. Deadstop (`v0.1.2`) is licensed under Apache License 2.0 ([LICENSE](../../LICENSE)). You can inspect the entire implementation, run the offline test suite, and run the container demo before any commercial engagement.
+Yes. Deadstop (`v0.1.4`) is licensed under Apache License 2.0 ([LICENSE](../../LICENSE)). You can inspect the entire implementation, run the offline test suite, and run the container demo before any commercial engagement.
 
 ### Does Deadstop require a cloud service or send data off-host?
 No. Deadstop runs locally and sends nothing to a cloud service (`tests/test_no_egress.py`). Note that this covers Deadstop itself—not the wrapped MCP server or the AI agent. If you configure an optional loopback OPA policy server, Deadstop sends full calls (arguments included) to that local OPA endpoint.
