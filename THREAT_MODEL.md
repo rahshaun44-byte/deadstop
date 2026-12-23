@@ -37,6 +37,12 @@ use the checkpoint signing key, and cannot alter receipts the operator kept else
   or the approval key, it can forge checkpoints or approvals. Keep the signing key under another
   user, on another machine, or offline.
 - **The wrapped server.** Deadstop gates calls; it does not sandbox the MCP server process.
+- **Detached child processes and post-call actions.** Deadstop checks a tool call before it runs;
+  it does not track or terminate subprocesses spawned after an allowed call starts (for example,
+  a background child that outlives the tool call and reads files or calls the network later).
+  Pair Deadstop with OS process containment — such as a PID namespace with teardown on exit
+  (`bwrap --unshare-pid --die-with-parent`), a cgroup scope, or a container — when tools can
+  spawn subprocesses.
 - **Claude Code hook coverage.** Only calls Claude Code passes to hooks are gated. A hook that is
   missing, crashes or times out lets the call through unless it is registered with
   `"onFailure": "block"`. An agent that can edit `.claude/settings*.json`, the policy or
