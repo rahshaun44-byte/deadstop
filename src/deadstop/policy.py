@@ -44,10 +44,12 @@ result lies inside the workspace and its workspace-relative path matches the glo
 `/`). This is a check on the name at decision time: the server opens the file later, so a symlink
 swapped in between is not caught here (see THREAT_MODEL.md).
 
-Letter case: deny and hold rules ignore it (tool names, `args` and `paths`), so `.env*` also
-catches `.ENV`, which is the same file on a case-insensitive disk (macOS, Windows default).
-Allow rules match case exactly: widening an allow could admit a different file on a
-case-sensitive disk. Neither change can turn a decision into a less restrictive one.
+Letter case and Unicode normalization: deny and hold rules ignore letter case and Unicode
+canonical form (NFC/NFD) on tool names, `args`, `paths` and `globs`, so `.env*` catches `.ENV`
+and `notes/café-secret.txt` catches both composed (NFC) and decomposed (NFD) spellings on
+macOS APFS/HFS+ and Windows. Allow rules stay exact (both case and Unicode bytes): widening an
+allow could admit a different file on a case-sensitive or byte-exact disk (Linux). Neither
+change can turn a decision into a less restrictive one.
 
 First matching rule wins. With [opa], the rules are not consulted; OPA must answer
 {"result": "allow" | "hold" | "deny"} (or {"result": {"decision": ...}}). If OPA is unreachable,
@@ -68,6 +70,7 @@ import re
 import socket
 import string
 import tomllib
+import unicodedata
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -111,10 +114,15 @@ def _has_dotdot_or_nul(value: str) -> bool:
     return "\x00" in value or ".." in value.replace("\\", "/").split("/")
 
 
+def _fold_key(value: str) -> str:
+    """Canonical caseless key (NFC after casefolding NFC) for restrictive matching."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+
+
 def _glob(value: str, pattern: str, fold: bool) -> bool:
-    """fnmatch without the platform's case rules: exact, or ignoring letter case when ``fold``."""
+    """fnmatch without the platform's case rules: exact, or folded (case + Unicode NFC) when ``fold``."""
     if fold:
-        return fnmatch.fnmatchcase(value.casefold(), pattern.casefold())
+        return fnmatch.fnmatchcase(_fold_key(value), _fold_key(pattern))
     return fnmatch.fnmatchcase(value, pattern)
 
 
@@ -122,14 +130,19 @@ def _path_too_long(value: str) -> bool:
     return len(value) > MAX_PATH_BYTES or len(value.encode("utf-8")) > MAX_PATH_BYTES
 
 
-def _confined(value: str, workspace: str) -> Optional[str]:
+def _confined(value: str, workspace: str, fold: bool = False) -> Optional[str]:
     """Workspace-relative path of ``value`` after resolving it, or None if it escapes or is bad."""
     if not value or "\x00" in value or _path_too_long(value):
         return None
     real = os.path.realpath(os.path.join(workspace, value))
-    if real != workspace and not real.startswith(workspace.rstrip("/") + "/"):
-        return None
-    return os.path.relpath(real, workspace)
+    if real == workspace or real.startswith(workspace.rstrip("/") + "/"):
+        return os.path.relpath(real, workspace)
+    if fold:
+        real_f = _fold_key(real)
+        ws_f = _fold_key(workspace)
+        if real_f == ws_f or real_f.startswith(ws_f.rstrip("/") + "/"):
+            return os.path.relpath(real_f, ws_f)
+    return None
 
 
 _MAX_BRACE_EXPANSIONS = 256
@@ -374,7 +387,7 @@ class Rule:
                 if self.decision is Decision.DENY:
                     continue
                 return False
-            rel = _confined(value, workspace)
+            rel = _confined(value, workspace, fold=fold)
             if rel is None or not any(_glob(rel, p, fold) for p in patterns):
                 return False
         for name, patterns in self.globs.items():
