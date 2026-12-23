@@ -4,7 +4,7 @@
 
 *Give AI agents permission to act. Not permission to do anything.*
 
-[![Assay: stops denied calls · deadstop v0.1.4](https://img.shields.io/endpoint?url=https://assay.chalkbadger.com/badges/ASSAY-2026-0001.json)](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/)
+[![Assay: stops denied calls · deadstop v0.1.4](https://assay.chalkbadger.com/badges/ASSAY-2026-0001.svg)](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/)
 
 *Assay scope: `deadstop wrap` in front of an MCP server on `v0.1.4` (calls the policy denies or holds do not reach the wrapped server). The Claude Code hook (`deadstop hook`), hash-chained journal/checkpoints, and glob rules are outside this assay.*
 
