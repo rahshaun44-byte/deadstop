@@ -27,7 +27,7 @@ Deadstop (`v0.1.4` | Apache-2.0) is a local tool that sits between an AI agent a
 | Primary integrations | Claude Code hooks (`deadstop hook`, live-checked on Claude Code 2.1.337) and standard MCP stdio servers (`deadstop wrap`) |
 | Threat model | [THREAT_MODEL.md](THREAT_MODEL.md) |
 | Vulnerability reporting | [SECURITY.md](SECURITY.md) |
-| Third-party verification | [ASSAY-2026-0001](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/) (ChalkBadger, evaluated on `v0.1.4` via PR #42; local `tests/` covers `v0.1.3` Glob hardening and `v0.1.4` security hardening) |
+| Third-party verification | [ASSAY-2026-0001](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/) (ChalkBadger, evaluated on `v0.1.4`, [assay history](https://assay.chalkbadger.com/assays/ASSAY-2026-0001/); local `tests/` covers `v0.1.3` Glob hardening and `v0.1.4` security hardening) |
 
 ---
 
